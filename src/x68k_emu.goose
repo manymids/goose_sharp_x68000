@@ -137,6 +137,7 @@ fn reset030(emu: X68kEmulator&) {
     emu.mmu.reset_overlay = false;
     emu.mmu.sysport_cputype = 0xDC; // 68030、25 MHz
     emu.mmu.machine030 = true;
+    emu.mmu.fdc.force_ready = true; // arcl の X68030 のリセットと同じ
     m30::rom30_on_reset();
     var sp = emu.mmu.read32(0x00FF0000);
     var pc = emu.mmu.read32(0x00FF0004);

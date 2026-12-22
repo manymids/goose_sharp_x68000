@@ -191,6 +191,7 @@ With `--cpu 68030` the emulator starts as an X68030. The CPU is the 68030 intege
 - **Expansion RAM:** `--ext-mem` adds 16 MB at `$01000000` (TS-6BE16). Only then are addresses decoded with 32 bits; outside the expansion RAM they wrap to 24 bits.
 - **Bus:** as in arcl, only addresses below `$C00000` past the main RAM size give a bus error. TVRAM stays closed until bits 4-7 of CRTC R21 are set: reads give 0 and writes are dropped, except during the IPL's text setup, where the access is an address error. `$E8E00B` reads `$DC`.
 - **Internal SCSI:** the SPC (MB89352) at `$E96020`-`$E9603F` is ported from arcl's `spc030.c`. The HDD image is a disk with 512-byte sectors at SCSI ID 0; selecting any other ID times out. It interrupts at level 1 with vector `$6C` and uses DMAC channel 1. There is no SASI at `$E96000`-`$E9601F`.
+- **FDC:** as in arcl, after a reset the drives answer ready even with no disk (bit 6 of OPM register `$1B` switches this).
 - **FPU:** none. As in arcl, FPU (cpid 1) instructions are skipped without effect.
 - **State:** the 68030 and PMMU state and the expansion RAM are part of saved states and of run-ahead. A state saved on a different machine (68000 / X68030) or with a different expansion RAM setting is refused.
 - **Debugger:** `arcl_registers` and the other tools show the registers in the 68000's form (SSP is whichever of ISP and MSP is in use). The disassembler is the 68000 one.
@@ -456,7 +457,7 @@ goose build .\src\test_core.goose -o .\test_core.exe
 .\test_core.exe
 ```
 
-It prints `564 / 564 checks passed` when everything passes, and reports each failure and exits with status 1 otherwise. Building with `--debug` also enables the overflow and range checks.
+It prints `567 / 567 checks passed` when everything passes, and reports each failure and exits with status 1 otherwise. Building with `--debug` also enables the overflow and range checks.
 
 ## Troubleshooting and known limitations
 

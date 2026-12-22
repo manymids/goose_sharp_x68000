@@ -788,7 +788,10 @@ fn write_opm(mmu: M68kMMU&, a: u32, val: u8) {
         mmu.opm.regs[mmu.opm.addr] = val;
         if mmu.opm.addr == 0x08 { mmu.opm.key_on[val & 7] = (val >> 3) & 15; }
         // レジスタ $1B の bit 7 (CT1) は ADPCM のクロックの切り替えにつながっている
-        if mmu.opm.addr == 0x1B { mmu.adpcm.set_clock((val >> 5) & 4); }
+        if mmu.opm.addr == 0x1B {
+            mmu.adpcm.set_clock((val >> 5) & 4);
+            if mmu.machine030 { mmu.fdc.force_ready = (val & 0x40) != 0; } // bit 6: FDC の強制レディ
+        }
         mmu.fm.write_io(1, val);
     }
 }

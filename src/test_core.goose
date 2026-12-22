@@ -426,6 +426,17 @@ fn test_fdc_tables() {
     fdc.write(3, 0x0F);
     check("a new command may interrupt the result phase", fdc.read(1) == 0x90 && result_left(fdc) == -1);
 
+    // X68030 の強制レディ: ディスクがなくてもレディと答え、読み出しはデータなしで終わる
+    var f2 = X68kFDC {};
+    f2.write(3, 0x04); f2.write(3, 0x00);
+    check("SenseDeviceStatus: no disk, not ready", (f2.read(3) & FDC_ST3_RY) == 0);
+    f2.force_ready = true;
+    f2.write(3, 0x04); f2.write(3, 0x00);
+    check("SenseDeviceStatus: forced ready", (f2.read(3) & FDC_ST3_RY) != 0);
+    for b in [0x46 as u8, 0, 0, 0, 1, 3, 1, 0x1B, 0xFF] { f2.write(3, b); }
+    let st0 = f2.read(3);
+    let st1 = f2.read(3);
+    check("ReadData: forced ready, no disk finds no data", (st0 & 0xC8) == 0x40 && (st1 & FDC_ST1_ND) != 0);
 }
 
 // デバッガ用の読み出しは、読むと状態が変わるレジスタを進めない。
