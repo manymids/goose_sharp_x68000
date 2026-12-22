@@ -138,10 +138,10 @@ hdd=
 | 周辺機器 | MFP、FDC、DMAC、SASI、RTC（RP5C15）の実装 |
 | フロッピー | FD0・FD1、raw `.2HD` / `.xdf`、DIM、D88。rawイメージとして `.img` / `.bin` も選択可能 |
 | HDD | SASI、`.hdf` / `.hds`、最大40MiB。GUIのHDDメニューでは `.img` も選択可能 |
-| 音声 | YM2151 / ADPCMの合成、Win32 waveOut（Windows）/ SDL2（Linux）出力 |
+| 音声 | YM2151 / ADPCMの合成、Mercury Unit（`--mercury` のとき）、Win32 waveOut（Windows）/ SDL2（Linux）出力 |
 | 画面保存 | BMP / PNG出力 |
 | 保存状態 | 同一プロセス内の通常スロット・名前付きsnapshot・rewind |
-| 拡張（arcl_windows_x68k 互換） | Sylvia（ネイティブスプライト、`$EB7000`）、Olivia（ネイティブ3D、`$EB5000`） |
+| 拡張（arcl_windows_x68k 互換） | Sylvia（ネイティブスプライト、`$EB7000`）、Olivia（ネイティブ3D、`$EB5000`）、Mercury Unit（PCMとYMF288、`$ECC000`。`--mercury` のとき） |
 
 コマンドラインのディスク引数では `.hdf` / `.hds` をHDDとして、それ以外をフロッピーとして扱います。ディスクへのゲスト書き込みはメモリ上で保持し、元のイメージファイルへ書き戻しません。GUI設定が記憶するのは媒体の選択であり、次回起動時はファイルから読み直します。SRAM（`sram.dat`）を終了時に書き戻すのはGUI起動のときだけで、ARCL（`--mcp`）と `--no-window` では書き戻しません。
 
@@ -164,6 +164,22 @@ arcl_windows_x68k のC実装と同じ手順（モデル・行列・投影・光�
 - ゲームがCMDに書いた `$42`（描く）は、Sylvia と同じくフレームの末にまとめて描きます。そのため、POLY_COUNT と PIXEL_COUNT が変わるのもフレームの末です。
 - TIME_US（`$43` で読む時刻）は、フレームごとにそのフレームの実際の長さだけ進めます。arcl は表示モードごとの固定のフレームレートで進めます。
 - 範囲外の行列番号（16以上）で描いたり書き出したりすると、arcl は初期化していない行列を使います。こちらは0の行列を使います。
+
+## Mercury Unit
+
+`--mercury` を付けると、arcl_windows_x68k と同じ Mercury Unit を `$ECC000`〜`$ECDFFF` に付けます。arcl は常に付いていますが、こちらは既定では付けず、従来どおりその番地はバスエラーです。付けたときの中身は次のとおりです。
+
+- **PCM:** `$ECC080`（`$ECC000`）へ書いた16ビットの値を鳴らします。モノラルとステレオ、左右の消音、周波数（16〜48kHz）は `$ECC091` の設定か MU4 のコマンド（`$ECC090`）で決まり、44.1kHz に合わせて間引くか繰り返します。音量は arcl の既定（13）です。
+- **FM音源:** YMF288（FM 6音、SSG 3音）を `$ECC0C1`〜`$ECC0C7` に置きます。タイマの割り込みはレベル4で、ベクタは `$ECC0B1` に書いた値です。リズム音源は鳴らしません。arcl もリズムの音色ファイルを読めず、鳴りません。
+- **DMA:** ch2 の外部の要求（OCR の下位2ビットが2）に、arcl と同じくいつでも応じ、残りを一度に送ります。ch2 の CSR の bit0 は、arcl と同じく読むたびに変わります。
+- **保存:** 状態はステートの保存・復元と先読みに含みます。Mercury Unit の有無が違うステートは読み込みません。
+
+arcl のC実装（fmgen の YMF288 と `mercury.c`）に同じ書き込み、時間の進み、音の合成を3000場面与え、出す音（左右のサンプル）、レジスタの読み出し、割り込みとベクタが一致することを確かめています。違いは次の4点です。
+
+- キーオンのあとに SSG型エンベロープの形 8 を指定すると、arcl は表の外を読むことがあります（値は決まりません）。こちらは表の先頭を使います。
+- MU4 の EXPCL / EXREQ の時刻表は移していません。arcl でもその結果は外から読めないので、出る音と読める値は変わりません。
+- FM音源のタイマは、YM2151 と同じく走査線ごとに進めます。arcl はおよそ200サイクルごとなので、割り込みが最大1ライン（約64µs）遅れることがあります。
+- 機械のリセットで電源を入れ直した状態に戻します。arcl はプログラムの起動時に一度だけ初期化します。
 
 ## ARCL MCP
 
@@ -316,6 +332,7 @@ arcl_windows_x68k_goose.exe [options] [disk-image]
 | `--dump-frame PATH` | 通常実行のBMP保存先。拡張子は `.bmp` を推奨 |
 | `--dump-after-frames N` | 画面保存するフレーム。初期値1200 |
 | `--ram N` | メインRAMのMB数（1〜12）。初期値12。`arcl_windows_x68k` の既定は2なので、同じ条件で比べるときは `--ram 2` |
+| `--mercury` | Mercury Unit（PCMとYMF288、`$ECC000`）を付ける。`arcl_windows_x68k` は常に付いているので、同じ条件で比べるときは付ける |
 | `--help` / `-h` | ヘルプを表示して終了 |
 
 ヘッドレスで一定フレームを実行し、画面を保存する例です。ARCL以外で `--no-window` を使う場合は、`--frames` または `--dump-frame` が必要です。
@@ -396,6 +413,7 @@ goose build src/test_core.goose -o ./test_core
 | [src/x68k_session.goose](src/x68k_session.goose) / [src/x68k_input.goose](src/x68k_input.goose) | フロントエンド共通の実行制御と入力 |
 | [src/x68k_break.goose](src/x68k_break.goose) | ブレークポイントとウォッチポイントの表 |
 | [src/x68k_sylvia.goose](src/x68k_sylvia.goose) / [src/x68k_olivia.goose](src/x68k_olivia.goose) | Sylvia（ネイティブスプライト、`$EB7000`） / Olivia（ネイティブ3D、`$EB5000`） |
+| [src/x68k_mercury.goose](src/x68k_mercury.goose) / [src/x68k_ymf288.goose](src/x68k_ymf288.goose) | Mercury Unit（PCMとMU4、`$ECC000`） / その FM音源（YMF288。fmgenを書き直したもの） |
 | [src/mcp_server.goose](src/mcp_server.goose) / [src/mcp_args.goose](src/mcp_args.goose) | JSON-RPCの解析・公開ツール・応答 / 引数の取り出し |
 | [src/x68k_config.goose](src/x68k_config.goose) | GUI用INI。機械の保存状態とは独立 |
 | [src/x68k_ahead.goose](src/x68k_ahead.goose) | 先読み（別スレッドの写し / ウィンドウに見せる先の画面） |
@@ -406,14 +424,14 @@ goose build src/test_core.goose -o ./test_core
 
 **この公開用構成には `test_*.goose`、対応するテスト用 `.build`、`tools/architecture/`、開発用 `ARCHITECTURE_*.md` は含まれていません。** 記載した検証は元の開発ツリーで実施した結果で、このフォルダだけで同じ自動テストを再実行できるという意味ではありません。
 
-BIOSもディスクイメージも使わないコアの単体テストとして [src/test_core.goose](src/test_core.goose) を同梱しています。CPUのフラグ計算と命令実行、例外、キー入力の対応表、FDCのコマンド表、DMACのレジスタ、RTCの暦計算、逆アセンブラの出力、GUI設定の解析と書き出し、先読みの間のディスク書き込みの取り消し、ブレークポイント、Sylvia・Oliviaの描画とステートの往復を確認します。
+BIOSもディスクイメージも使わないコアの単体テストとして [src/test_core.goose](src/test_core.goose) を同梱しています。CPUのフラグ計算と命令実行、例外、キー入力の対応表、FDCのコマンド表、DMACのレジスタ、RTCの暦計算、逆アセンブラの出力、GUI設定の解析と書き出し、先読みの間のディスク書き込みの取り消し、ブレークポイント、Sylvia・Oliviaの描画とステートの往復、Mercury Unit のPCM・DMA・割り込みを確認します。
 
 ```powershell
 goose build .\src\test_core.goose -o .\test_core.exe
 .\test_core.exe
 ```
 
-すべて通ると `508 / 508 checks passed` と表示し、失敗があれば内容を出して終了コード1で終わります。`--debug` を付けてビルドすると、桁あふれと範囲の検査も有効になります。
+すべて通ると `530 / 530 checks passed` と表示し、失敗があれば内容を出して終了コード1で終わります。`--debug` を付けてビルドすると、桁あふれと範囲の検査も有効になります。
 
 ## 困ったとき・既知の制限
 
@@ -430,6 +448,6 @@ goose build .\src\test_core.goose -o .\test_core.exe
 
 ## 由来・権利情報
 
-移植元と音源コードの由来は [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)、同梱のFMGEN説明・条件の原文は [src/sound/fmgen-readme.txt](src/sound/fmgen-readme.txt) を参照してください。`src/x68k_opm.goose` はFMGENのOPMをGooseに書き直したもので、FMGENの条件が及びます。Gooseコンパイラ自体のライセンスと、エミュレータに含まれる移植元・第三者コードの条件は区別してください。
+移植元と音源コードの由来は [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)、同梱のFMGEN説明・条件の原文は [src/sound/fmgen-readme.txt](src/sound/fmgen-readme.txt) を参照してください。`src/x68k_opm.goose` はFMGENのOPMを、`src/x68k_ymf288.goose` はFMGENのOPNAとPSGをGooseに書き直したもので、FMGENの条件が及びます。Gooseコンパイラ自体のライセンスと、エミュレータに含まれる移植元・第三者コードの条件は区別してください。
 
 BIOS・CG-ROM・OS・ゲーム・ディスクイメージの権利は各権利者に帰属します。ソースコードの配布物にはこれらの実データや個人のSRAM・設定を含めません。

@@ -23,6 +23,7 @@ struct Options {
     no_window: bool = false,
     help: bool = false,
     ram_mb: i32 = 12,       // --ram。メイン RAM の MB (1-12)。arcl_windows_x68k の既定は 2
+    mercury: bool = false,  // --mercury。Mercury Unit を付ける。arcl_windows_x68k は常に付いている
     // 指定されたかどうか。指定のないものは、GUI では保存してある設定で補う。
     frames_set: bool = false,
     sys_set: bool = false,
@@ -121,6 +122,8 @@ fn parse(args: const u8[:][:], opt: Options&) -> const u8[:] {
             opt.mcp_mode = true;
         } else if !positional && arg == "--no-window" {
             opt.no_window = true;
+        } else if !positional && arg == "--mercury" {
+            opt.mercury = true;
         } else if !positional && (arg == "-768" || arg == "--768" || arg == "-512" || arg == "--512") {
             opt.screen_w = if arg == "-512" || arg == "--512" { 512 } else { 768 };
             opt.mode_set = true;

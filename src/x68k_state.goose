@@ -17,6 +17,7 @@ import .x68k_disk;
 import .x68k_input;
 import .x68k_sylvia;
 import .x68k_olivia;
+import .x68k_mercury;
 namespace state;
 
 // チェックポイントの置き場所の種類: 保存スロット、名前付きのスナップショット、巻き戻し。
@@ -33,13 +34,13 @@ let ::STATE_REWIND = state::Bank.Rewind;
 // 版の違う記録は読めない。
 // v9: バスの失敗の種類 (MMU の fault) を enum にした。
 // v10: MMU に SCC (マウス) を足した。
-let ::STATE_VERSION = 12;
+let ::STATE_VERSION = 13;
 
 // blob の内訳。この順に並ぶ。
 struct BlobLayout {
     ram_bytes: i64 = 0,
     image_bytes: i64[DISK_IMAGES] = [0; DISK_IMAGES],
-    native_bytes: i64 = 0,   // Sylvia と Olivia の状態 (native_save)
+    native_bytes: i64 = 0,   // Sylvia、Olivia、Mercury Unit の状態 (native_save)
 }
 
 let SECTION_RAM = 0;
@@ -48,7 +49,7 @@ let SECTION_IMAGES = 2; // ここから DISK_IMAGES 個
 let SECTION_NATIVE = 5;
 let SECTIONS = 6;
 
-// 拡張機器 (Sylvia、Olivia) の状態。それぞれの直列化を 1 つずつのイメージにして並べる。
+// 拡張機器 (Sylvia、Olivia、Mercury Unit) の状態。それぞれの直列化を 1 つずつのイメージにして並べる。
 fn native_save(out: u8[>..]&) {
     var a: u8[>..] = [];
     syl::save_into(a);
@@ -56,6 +57,9 @@ fn native_save(out: u8[>..]&) {
     var b: u8[>..] = [];
     n3d::save_into(b);
     to_bytes(b, out);
+    var c: u8[>..] = [];
+    mcry::save_into(c);
+    to_bytes(c, out);
 }
 
 // 中身が正しければ true。apply のときだけ状態を置き換える (どちらかが悪ければどちらも変えない)。
@@ -63,13 +67,18 @@ fn native_load(data: const u8[:], apply: bool) -> bool {
     let end1, ok1 = syl::image_end(data, 0);
     guard ok1 else { return false; }
     let end2, ok2 = syl::image_end(data, end1);
-    guard ok2 && end2 == data.len else { return false; }
+    guard ok2 else { return false; }
+    let end3, ok3 = syl::image_end(data, end2);
+    guard ok3 && end3 == data.len else { return false; }
     var a, oka = from_bytes<u8[>..]>(data[..end1]);
     var b, okb = from_bytes<u8[>..]>(data[end1..end2]);
-    guard oka && okb && syl::load_from(a[..], false) && n3d::load_from(b[..], false) else { return false; }
+    var c, okc = from_bytes<u8[>..]>(data[end2..end3]);
+    guard oka && okb && okc else { return false; }
+    guard syl::load_from(a[..], false) && n3d::load_from(b[..], false) && mcry::load_from(c[..], false) else { return false; }
     if apply {
         syl::load_from(a[..], true);
         n3d::load_from(b[..], true);
+        mcry::load_from(c[..], true);
     }
     return true;
 }

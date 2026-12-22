@@ -139,10 +139,10 @@ To reset to defaults, quit the application and move the INI file aside under a d
 | Peripherals | MFP, FDC, DMAC, SASI, RTC (RP5C15) |
 | Floppy | FD0/FD1, raw `.2HD` / `.xdf`, DIM, D88. `.img` / `.bin` can also be selected as raw images |
 | HDD | SASI, `.hdf` / `.hds`, up to 40 MiB. `.img` can also be selected from the GUI's HDD menu |
-| Audio | YM2151 / ADPCM mixing, Win32 waveOut (Windows) / SDL2 (Linux) output |
+| Audio | YM2151 / ADPCM mixing, Mercury Unit (with `--mercury`), Win32 waveOut (Windows) / SDL2 (Linux) output |
 | Screenshots | BMP / PNG output |
 | Save states | In-process regular slots, named snapshots, and rewind |
-| Extensions (arcl_windows_x68k compatible) | Sylvia (native sprites, `$EB7000`), Olivia (native 3D, `$EB5000`) |
+| Extensions (arcl_windows_x68k compatible) | Sylvia (native sprites, `$EB7000`), Olivia (native 3D, `$EB5000`), Mercury Unit (PCM and YMF288, `$ECC000`, with `--mercury`) |
 
 For disk arguments on the command line, `.hdf` / `.hds` are treated as an HDD, and everything else as a floppy. Writes the guest performs to a disk are kept in memory and are not written back to the original image file. GUI settings only remember the media selection; the file itself is re-read from disk the next time the emulator starts.
 
@@ -165,6 +165,22 @@ It was given the same command sequences as arcl_windows_x68k's C code in 260 sce
 - When the game itself writes `$42` (draw) to CMD, the frame is drawn at the end of the frame, as with Sylvia, so POLY_COUNT and PIXEL_COUNT also change at the end of the frame.
 - TIME_US (the time latched by `$43`) advances each frame by that frame's actual length. arcl advances it by a fixed frame rate per display mode.
 - Drawing with or storing an out-of-range matrix slot (16 or more) uses an uninitialised matrix in arcl. Here it uses a zero matrix.
+
+## Mercury Unit
+
+With `--mercury`, the same Mercury Unit as in arcl_windows_x68k sits at `$ECC000`-`$ECDFFF`. arcl always has it; here it is off by default, and those addresses give a bus error as before. With it on:
+
+- **PCM:** 16-bit values written to `$ECC080` (or `$ECC000`) are played. Mono or stereo, left/right mute and the rate (16-48 kHz) come from `$ECC091` or from the MU4 command (`$ECC090`), and the samples are dropped or repeated to fit 44.1 kHz. The volume is arcl's default (13).
+- **FM:** a YMF288 (6 FM and 3 SSG voices) at `$ECC0C1`-`$ECC0C7`. Its timer interrupt is level 4, with the vector written to `$ECC0B1`. The rhythm section is silent; arcl cannot load its rhythm samples either.
+- **DMA:** like arcl, channel 2 always answers an external request (OCR low bits 2) and sends the rest at once. Bit 0 of channel 2's CSR changes on every read, as in arcl.
+- **State:** it is part of saved states and of run-ahead. A state saved with a different Mercury Unit setting is refused.
+
+The same writes, elapsed time and mixing were fed to arcl's C code (fmgen's YMF288 and `mercury.c`) in 3,000 scenarios; the output samples (left and right), register reads, interrupts and vectors all match. The differences:
+
+- When SSG-type envelope shape 8 is set after the key-on, arcl can read past the start of its table (the value is undefined). Here the first table entry is used.
+- MU4's EXPCL / EXREQ timing table is not ported. Its effect cannot be read from outside in arcl either, so the sound and the readable values are the same.
+- The FM timers advance once per scanline, as the YM2151's do. arcl advances them about every 200 cycles, so an interrupt can come up to one line (about 64 µs) later.
+- A machine reset returns it to the power-on state. arcl initializes it once, when the program starts.
 
 ## ARCL MCP
 
@@ -317,6 +333,7 @@ arcl_windows_x68k_goose.exe [options] [disk-image]
 | `--dump-frame PATH` | Destination for the BMP screenshot during regular execution. The `.bmp` extension is recommended |
 | `--dump-after-frames N` | Frame at which the screenshot is taken. Default is 1200 |
 | `--ram N` | Main RAM in MB (1 to 12). Default is 12. `arcl_windows_x68k` defaults to 2, so pass `--ram 2` to compare the two under the same conditions |
+| `--mercury` | Attach the Mercury Unit (PCM and YMF288 at `$ECC000`). `arcl_windows_x68k` always has it, so pass it to compare the two under the same conditions |
 | `--help` / `-h` | Show help and exit |
 
 Example of running headlessly for a fixed number of frames and saving a screenshot. When using `--no-window` outside of ARCL, you need either `--frames` or `--dump-frame`.
@@ -396,6 +413,7 @@ goose build src/test_core.goose -o ./test_core
 | [src/x68k_state.goose](src/x68k_state.goose) | Shared save logic for regular saves, snapshots, and rewind, including the copies of RAM and the disk images |
 | [src/x68k_session.goose](src/x68k_session.goose) / [src/x68k_input.goose](src/x68k_input.goose) | Shared execution control and input handling across frontends |
 | [src/x68k_sylvia.goose](src/x68k_sylvia.goose) / [src/x68k_olivia.goose](src/x68k_olivia.goose) | Sylvia (native sprites, `$EB7000`) / Olivia (native 3D, `$EB5000`) |
+| [src/x68k_mercury.goose](src/x68k_mercury.goose) / [src/x68k_ymf288.goose](src/x68k_ymf288.goose) | Mercury Unit (PCM and MU4, `$ECC000`) / its FM chip (YMF288, rewritten from fmgen) |
 | [src/x68k_break.goose](src/x68k_break.goose) | The breakpoint and watchpoint table |
 | [src/mcp_server.goose](src/mcp_server.goose) / [src/mcp_args.goose](src/mcp_args.goose) | JSON-RPC parsing, exposed tools, responses / reading tool arguments |
 | [src/x68k_config.goose](src/x68k_config.goose) | GUI INI handling. Independent of machine save states |
@@ -407,14 +425,14 @@ In the original development tree, release/debug CPU, device, save, lifecycle-man
 
 **This public-distribution layout does not include `test_*.goose`, the corresponding test `.build` files, `tools/architecture/`, or the development `ARCHITECTURE_*.md` files.** The verification described above was performed in the original development tree; it does not mean the same automated tests can be re-run from this folder alone.
 
-A unit test of the core that needs neither BIOS nor disk images is included as [src/test_core.goose](src/test_core.goose). It checks CPU flag computation and instruction execution, exceptions, the key map used for typing, the FDC command tables, DMAC registers the RTC calendar arithmetic, the disassembler's output, breakpoints, and the drawing and state round trip of Sylvia and Olivia.
+A unit test of the core that needs neither BIOS nor disk images is included as [src/test_core.goose](src/test_core.goose). It checks CPU flag computation and instruction execution, exceptions, the key map used for typing, the FDC command tables, DMAC registers the RTC calendar arithmetic, the disassembler's output, breakpoints, the drawing and state round trip of Sylvia and Olivia, and the Mercury Unit's PCM, DMA and interrupt.
 
 ```powershell
 goose build .\src\test_core.goose -o .\test_core.exe
 .\test_core.exe
 ```
 
-It prints `508 / 508 checks passed` when everything passes, and reports each failure and exits with status 1 otherwise. Building with `--debug` also enables the overflow and range checks.
+It prints `530 / 530 checks passed` when everything passes, and reports each failure and exits with status 1 otherwise. Building with `--debug` also enables the overflow and range checks.
 
 ## Troubleshooting and known limitations
 
@@ -431,6 +449,6 @@ When reporting a bug, please include the build type, operating system and enviro
 
 ## Provenance and rights information
 
-See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the provenance of the original port and the sound code, and [src/sound/fmgen-readme.txt](src/sound/fmgen-readme.txt) for the original text of the bundled FMGEN notes and terms. `src/x68k_opm.goose` is FMGEN's OPM rewritten in Goose, and FMGEN's terms apply to it. Note the distinction between the Goose compiler's own license and the terms of the ported/third-party code included in the emulator.
+See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the provenance of the original port and the sound code, and [src/sound/fmgen-readme.txt](src/sound/fmgen-readme.txt) for the original text of the bundled FMGEN notes and terms. `src/x68k_opm.goose` is FMGEN's OPM and `src/x68k_ymf288.goose` is FMGEN's OPNA and PSG, rewritten in Goose, and FMGEN's terms apply to them. Note the distinction between the Goose compiler's own license and the terms of the ported/third-party code included in the emulator.
 
 Rights to the BIOS, CG-ROM, OS, games, and disk images belong to their respective rights holders. The source distribution does not include this actual data, nor any personal SRAM or configuration files.

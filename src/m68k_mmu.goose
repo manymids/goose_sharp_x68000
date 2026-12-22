@@ -14,6 +14,7 @@ import .x68k_opm;
 import .x68k_break;
 import .x68k_sylvia;
 import .x68k_olivia;
+import .x68k_mercury;
 namespace mmu;
 
 let ::ADDR_MASK = 0x00FFFFFF; // 68000 のアドレスバスは 24 bit
@@ -405,7 +406,7 @@ fn bus_error8(mmu: M68kMMU&, a: u32, write: bool) -> bool {
         return !(a >= 0xEAFF81 && a <= 0xEAFF89 && (a & 1) != 0);
     }
     if a < 0xEC0000 { return mmu.sprite_absent(a); }
-    if a < 0xED0000 { return true; }
+    if a < 0xED0000 { return !(a >= 0xECC000 && a < 0xECE000 && mcry::enabled()); } // Mercury Unit (--mercury)
     if a < 0xED4000 { return false; } // SRAM
     if a < 0xF00000 { return true; }
     return write; // CGROM, IPLROM
@@ -477,6 +478,7 @@ let PAGE_XAREA: u32 = 0x757;     // $EAE000 拡張 RAM のエリアセット ($E
 let PAGE_SPRITE: u32 = 0x758;    // $EB0000 スプライト ($EB0000-$EB07FF) と BG レジスタ ($EB0800-$EB081F)
 let PAGE_OLIVIA: u32 = 0x75A;    // $EB4000 Olivia (ネイティブ 3D、$EB5000-$EB5FFF)
 let PAGE_SYLVIA: u32 = 0x75B;    // $EB6000 Sylvia (ネイティブスプライト、$EB7000-$EB7FFF)
+let PAGE_MERCURY: u32 = 0x766;   // $ECC000 Mercury Unit (--mercury のとき。$ECC000-$ECDFFF)
 
 // 区画の先頭から 256 バイトだけで応答する機器かどうか。
 fn in_first_256(a: u32) -> bool {
@@ -559,6 +561,7 @@ fn io_read8(mmu: M68kMMU&, a: u32) -> u8 {
         },
         PAGE_OLIVIA => { return if a >= 0xEB5000 { n3d::read(a) } else { 0 }; },
         PAGE_SYLVIA => { return if a >= 0xEB7000 { syl::read(a) } else { 0 }; },
+        PAGE_MERCURY => { return mcry::read(a); },
         _ => {},
     }
     // I/O の区画の外: BG / PCG RAM、SRAM、CGROM、IPL ROM
@@ -844,6 +847,7 @@ fn io_write8(mmu: M68kMMU&, a: u32, val: u8) {
         },
         PAGE_OLIVIA => { if a >= 0xEB5000 { n3d::write(a, val); } },
         PAGE_SYLVIA => { if a >= 0xEB7000 { syl::write(a, val); } },
+        PAGE_MERCURY => { mcry::write(a, val); },
         _ => {
             if a >= 0xEB8000 && a < 0xEC0000 { mmu.write_bgram((a - 0xEB8000) as i32, val); }
             else if a >= 0xED0000 && a < 0xED4000 { x68k_sram_write((a - 0xED0000) as i32, val); }

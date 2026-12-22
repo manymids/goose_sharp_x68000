@@ -8,6 +8,7 @@ import .x68k_sasi;
 import .x68k_adpcm;
 import .x68k_dmac;
 import .m68k_mmu;
+import .x68k_mercury;
 namespace dmabus;
 
 // ---------------------------------------------------------------
@@ -90,7 +91,8 @@ fn ch2_fail(mmu: M68kMMU&, err: u8) {
 }
 
 // px68k DMA_Exec(2)。沙羅曼蛇はスプライト 1024 バイトを ch2 のバーストで $EB0000 へ書く。
-// OCR&3==2 は Mercury の Ready 待ちなので、ここでは動かさない。
+// OCR&3==2 は Mercury Unit の Ready 待ち。Mercury Unit がなければ動かさず、あれば arcl と同じく
+// いつでも Ready として、残りを一度に送る。
 fn ch2_unit(mmu: M68kMMU&) -> i32 {
     let c .= mmu.dmac.ch[2];
     let ocr = c.ocr;
@@ -176,14 +178,16 @@ fn ch2_on_zero(mmu: M68kMMU&) {
 
 fn exec_ch2(mmu: M68kMMU&) {
     let c .= mmu.dmac.ch[2];
-    if (c.ocr & 3) == 2 { return; }
+    let mercury = mcry::enabled();
+    if (c.ocr & 3) == 2 && !mercury { return; }
     var left: i32 = 65536;
     while left > 0 && c.running() && !c.halted() {
         left -= 1;
         if ch2_unit(mmu) != 0 { return; }
         if c.mtc != 0 { c.mtc -= 1; }
         if c.mtc == 0 { ch2_on_zero(mmu); }
-        if (c.ocr & 3) != 1 { return; }
+        let req = c.ocr & 3;
+        if req != 1 && !(req == 2 && mercury) { return; }
     }
 }
 

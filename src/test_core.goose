@@ -27,6 +27,8 @@ import .x68k_bridge;
 import .x68k_break;
 import .x68k_sylvia;
 import .x68k_olivia;
+import .x68k_mercury;
+import .x68k_dma_bus;
 
 var g_checks = 0;
 var g_failures = 0;
@@ -912,6 +914,8 @@ fn test_launch_args() {
     o = LaunchOptions {};
     check("args: --ram defaults to 12", launch::parse(["--ram", "12"], o) == "" && o.ram_mb == 12);
     o = LaunchOptions {};
+    check("args: --mercury attaches the Mercury Unit", launch::parse(["--mercury"], o) == "" && o.mercury);
+    o = LaunchOptions {};
     check("args: --ram out of range", launch::parse(["--ram", "13"], o) == "--ram must be 1 to 12\n");
     o = LaunchOptions {};
     check("args: --run-ahead", launch::parse(["--run-ahead", "2"], o) == "" && o.run_ahead == 2 && o.ahead_set);
@@ -1340,6 +1344,96 @@ fn test_sylvia() {
     syl::reset();
 }
 
+// ch2 で RAM の $5000 から $ECC080 へワードを count 個送る (OCR の要求は 2 = 外部の要求)
+fn mercury_dma(count: u16) {
+    g_mmu.dmac.write(0xE84084, 0x08);    // DCR: 16 ビットのポート
+    g_mmu.dmac.write(0xE84085, 0x12);    // OCR: メモリから機器へ、ワード、外部の要求
+    g_mmu.dmac.write(0xE84086, 0x04);    // SCR: MAR だけ進める
+    g_mmu.dmac.write(0xE8408A, ((count >> 8) & 0xFF) as u8);
+    g_mmu.dmac.write(0xE8408B, (count & 0xFF) as u8);
+    g_mmu.dmac.write(0xE8408D, 0x00);
+    g_mmu.dmac.write(0xE8408E, 0x50);
+    g_mmu.dmac.write(0xE8408F, 0x00);
+    g_mmu.dmac.write(0xE84095, 0xEC);
+    g_mmu.dmac.write(0xE84096, 0xC0);
+    g_mmu.dmac.write(0xE84097, 0x80);
+    g_mmu.dmac.write(0xE84087, 0x80);    // CCR: 開始
+}
+
+fn mercury_fm(reg: u8, val: u8) {
+    g_mmu.write8(0xECC0C1, reg);
+    g_mmu.write8(0xECC0C3, val);
+}
+
+fn test_mercury() {
+    fresh();
+    mcry::set_enabled(false);
+    mcry::power_on();
+    check("mercury: absent by default ($ECC0A1 is a bus error)", g_mmu.bus_error8(0xECC0A1, false));
+    mercury_dma(2);
+    dmabus::exec_ch2(g_mmu);
+    check_eq("mercury: absent, ch2 waits for the request", g_mmu.dmac.ch[2].mtc, 2);
+
+    fresh();
+    mcry::set_enabled(true);
+    mcry::power_on();
+    check("mercury: present, $ECC000-$ECDFFF answers", !g_mmu.bus_error8(0xECC0A1, false) && !g_mmu.bus_error8(0xECDFFF, true)
+        && g_mmu.bus_error8(0xECE000, false));
+    check_eq("mercury: the status port looks idle", g_mmu.read8(0xECC0A1), 0x0F);
+    g_mmu.write8(0xECC0B1, 0x40);
+    check_eq("mercury: the vector reads back", g_mmu.read8(0xECC0B1), 0x40);
+    check_eq("mercury: YMF288 status starts clear", g_mmu.read8(0xECC0C1), 0);
+    g_mmu.write8(0xECC0C1, 0xFF);
+    check_eq("mercury: YMF288 reports OPNA mode before $20", g_mmu.read8(0xECC0C3), 1);
+    let a = g_mmu.read8(0xECC090);
+    let b = g_mmu.read8(0xECC090);
+    check("mercury: $ECC090 alternates the left / right bit", (a ^ b) == 0x08);
+    let c0 = g_mmu.dmac.read(0xE84080) & 1;
+    let c1 = g_mmu.dmac.read(0xE84080) & 1;
+    check("mercury: ch2 CSR bit0 toggles while idle", c0 != c1);
+
+    // モノラル、22.05 kHz: 1 語で 44.1 kHz の 2 サンプルになる
+    g_mmu.write8(0xECC091, 0x0C);
+    g_mmu.write16(0xECC080, 0x4000);
+    var buf: i16[8] = [0; 8];
+    for i in 4 { mcry::pcm_add(buf[..], i); }
+    check("mercury: a mono word plays twice at the default volume", buf[0] == 9741 && buf[1] == 9741 && buf[2] == 9741 && buf[3] == 9741);
+    check("mercury: the last value holds after the data runs out", buf[4] == 9741 && buf[7] == 9741);
+
+    // DMA ch2 (外部の要求): Mercury Unit があれば残りを一度に送る
+    x68k_ram_write16(0x5000, 0xD120);
+    x68k_ram_write16(0x5002, 0xD120);
+    x68k_ram_write16(0x5004, 0x1000);
+    mercury_dma(3);
+    dmabus::exec_ch2(g_mmu);
+    check("mercury: ch2 sends the whole block at once", g_mmu.dmac.ch[2].mtc == 0 && (g_mmu.dmac.ch[2].csr & 0x80) != 0);
+    check_eq("mercury: three words queue six samples", mcry::pending_count() as u32, 6);
+    var saved: u8[>..] = [];
+    mcry::save_into(saved);
+    buf = [0; 8];
+    for i in 4 { mcry::pcm_add(buf[..], i); }
+    check("mercury: a negative word", buf[0] == -7135 && buf[3] == -7135);
+    check("mercury: the state loads back", mcry::load_from(saved[..], true) && mcry::pending_count() == 6);
+    buf = [0; 8];
+    for i in 4 { mcry::pcm_add(buf[..], i); }
+    check("mercury: the loaded queue plays the same", buf[0] == -7135);
+    mcry::set_enabled(false);
+    check("mercury: a state with the unit does not load without it", !mcry::load_from(saved[..], false));
+    mcry::set_enabled(true);
+
+    // YMF288 のタイマ A で割り込み (レベル 4)
+    mercury_fm(0x24, 0xFF);
+    mercury_fm(0x25, 0x03);
+    mercury_fm(0x27, 0x05);
+    check("mercury: no interrupt before the timer runs out", !mcry::irq_pending());
+    for _ in 4 { mcry::timer(635); }
+    check("mercury: timer A raises the interrupt", mcry::irq_pending());
+    check_eq("mercury: the interrupt uses the written vector", mcry::ack_irq() as u32, 0x40);
+    check_eq("mercury: the timer A flag shows in the status", g_mmu.read8(0xECC0C1), 1);
+    mcry::set_enabled(false);
+    mcry::power_on();
+}
+
 fn main() {
     test_flag_helpers();
     test_conditions();
@@ -1371,6 +1465,7 @@ fn main() {
     test_breakpoints();
     test_sylvia();
     test_olivia();
+    test_mercury();
     print(g_checks - g_failures, " / ", g_checks, " checks passed");
     if g_failures > 0 { exit(1); }
 }

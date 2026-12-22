@@ -14,6 +14,7 @@ import .launch_args;
 import .x68k_disk;
 import .x68k_output;
 import .x68k_ahead;
+import .x68k_mercury;
 
 fn launch_error(message: const u8[:]) {
     write_stderr(message);
@@ -37,6 +38,7 @@ fn print_help() {
         "  --dump-frame PATH    Write a BMP screenshot (non-MCP)\n",
         "  --dump-after-frames N  Screenshot frame (default: 1200)\n",
         "  --ram N              Main RAM in MB, 1-12 (default: 12)\n",
+        "  --mercury            Attach a Mercury Unit at $ECC000 (PCM, YMF288)\n",
         "  --help               Show this help\n",
         "No default disk. GUI preferences: arcl_windows_x68k_goose.ini in the working directory\n"));
 }
@@ -362,6 +364,7 @@ fn main() {
     if c_set_cpu_mhz(clock_mhz) == 0 {
         launch_error("--clock must be 10, 16, 25, 33, 50, 66, 75, 100, 150, 200, or 250\n");
     }
+    mcry::set_enabled(opt.mercury);
     if c_mem_set_ram_mb(opt.ram_mb) == 0 {
         write_stderr("failed to set RAM size\n");
         return;

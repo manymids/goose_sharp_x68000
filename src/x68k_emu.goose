@@ -21,6 +21,7 @@ import .x68k_session_types;
 import .x68k_break;
 import .x68k_sylvia;
 import .x68k_olivia;
+import .x68k_mercury;
 namespace emu;
 
 
@@ -81,6 +82,7 @@ fn reset(emu: X68kEmulator&) {
     emu.mmu.init();
     syl::reset();
     n3d::reset();
+    mcry::power_on();
     x68k_sram_set_write_enable(0);
     c_machine_reset_devices();
     emu.mmu.fm.machine_reset();
@@ -151,7 +153,8 @@ fn step_core(emu: X68kEmulator&) -> i32 {
 // 下の take_interrupt の個々の判定を省ける。
 fn interrupt_waiting(emu: X68kEmulator&) -> bool {
     return emu.mmu.mfp.has_pending_int() || emu.mmu.dmac.int_pending || emu.mmu.dmac.adpcm_vec >= 0
-        || (emu.mmu.ioc_int_stat & 0x80) != 0 || emu.mmu.sasi_irq || g_disk.media_pending || emu.mmu.scc.irq;
+        || (emu.mmu.ioc_int_stat & 0x80) != 0 || emu.mmu.sasi_irq || g_disk.media_pending || emu.mmu.scc.irq
+        || mcry::g_mcry.fm.irq; // Mercury Unit がないときは立たない
 }
 
 // 要求の出ている割り込みを、CPU のマスクが許せば受け付ける。
@@ -170,6 +173,12 @@ fn take_interrupt(emu: X68kEmulator&) {
     if emu.mmu.scc.irq && emu.cpu.int_mask() < SCC_IRQ_LEVEL {
         let vect = emu.mmu.scc.ack();
         if vect >= 0 { m68k::interrupt(emu.cpu, emu.mmu, SCC_IRQ_LEVEL, vect); }
+    }
+
+    // Mercury Unit の FM 音源 (Level 4)。ベクタは $ECC0B1 に書かれた値
+    if mcry::irq_pending() && emu.cpu.int_mask() < mcry::IRQ_LEVEL {
+        let vect = mcry::ack_irq();
+        m68k::interrupt(emu.cpu, emu.mmu, mcry::IRQ_LEVEL, vect);
     }
 
     // DMAC 割り込み (Level 3)。ch0–2 が先で、なければ ch3 (ADPCM)。
@@ -303,6 +312,7 @@ fn line_end(emu: X68kEmulator&, vline: i32, vline_total: i32, clk_line: i32) {
     // 音源を 1 ライン分進める。ADPCM は、たまっているデータが尽きる頃合いで DMA に次を運ばせる。
     for _ in emu.mmu.adpcm.pre_update(clk_line) { dmabus::exec_adpcm(emu.mmu); }
     emu.mmu.fm.count2(clk_line as u32);
+    mcry::timer(clk_line as u32);
     if emu.mmu.fm.irq {
         emu.mmu.fm.irq = false;
         emu.mmu.mfp.trigger_int(MFP_IRQ_OPM);
@@ -354,6 +364,17 @@ fn mix_audio(emu: X68kEmulator&, samples: i32) {
     }
     emu.mmu.adpcm.note_backlog();
     emu.mmu.fm.mix(buf[..count * 2]);
+    if mcry::enabled() {
+        // Mercury Unit: FM 音源を足し、PCM を 1 サンプルずつ足す。PCM がなくなれば DMA に運ばせる
+        mcry::mix_fm(buf[..count * 2]);
+        for i in count {
+            if mcry::pcm_empty() {
+                dmabus::exec_ch2(emu.mmu);
+                dmabus::exec_ch2(emu.mmu);
+            }
+            mcry::pcm_add(buf[..count * 2], i);
+        }
+    }
     emu.audio_samples = count;
 }
 
