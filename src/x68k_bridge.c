@@ -96,6 +96,11 @@ static void *host_calloc(size_t n, size_t size) {
     return calloc(n, size);
 }
 static char g_sys_dir[PATH_CAP];
+/* X68030: the IPL ROM is iplrom30.dat (iplrom.dat as a fallback, as arcl_windows_x68k does) and the
+ * SRAM image is sram030.dat. */
+static int g_machine030 = 0;
+void c_set_machine030(int on) { g_machine030 = on != 0; }
+static const char *sram_file_name(void) { return g_machine030 ? "sram030.dat" : "sram.dat"; }
 #define CGROM_SIZE (768 * 1024)        // 768KB
 #define IPL_SIZE   (128 * 1024)        // 128KB
 #define SRAM_SIZE  (16 * 1024)         // 16KB
@@ -183,13 +188,14 @@ int x68k_mem_init(X68kByteView sys_bytes) {
     }
 
     // Load ROMs with fallback search
-    int ipl_ok = load_rom_file("iplrom.dat", sys_dir, g_iplrom, IPL_SIZE);
+    int ipl_ok = g_machine030 ? load_rom_file("iplrom30.dat", sys_dir, g_iplrom, IPL_SIZE) : 0;
+    if (!ipl_ok) ipl_ok = load_rom_file("iplrom.dat", sys_dir, g_iplrom, IPL_SIZE);
     int cg_ok = load_rom_file("cgrom.dat", sys_dir, g_cgrom, CGROM_SIZE);
     if (sys_dir[0] && (!ipl_ok || !cg_ok)) {
         x68k_mem_destroy();
         return 0;
     }
-    load_rom_file("sram.dat", sys_dir, g_sram, SRAM_SIZE);
+    load_rom_file(sram_file_name(), sys_dir, g_sram, SRAM_SIZE);
     stamp_sram_ram_size();
 
     g_mem_ready = 1;
@@ -207,7 +213,7 @@ static void save_sram_file(void) {
     char path[PATH_CAP];
     FILE *f;
     if (!g_mem_ready || !g_sram || !g_sys_dir[0]) return;
-    snprintf(path, sizeof(path), "%s" PATH_SEP "sram.dat", g_sys_dir);
+    snprintf(path, sizeof(path), "%s" PATH_SEP "%s", g_sys_dir, sram_file_name());
     f = path_fopen(path, PATH_MODE("wb"));
     if (!f) return;
     fwrite(g_sram, 1, SRAM_SIZE, f);

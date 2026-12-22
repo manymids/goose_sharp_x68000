@@ -133,7 +133,7 @@ To reset to defaults, quit the application and move the INI file aside under a d
 
 | Item | Implementation / Scope |
 |---|---|
-| CPU / RAM | Motorola 68000, RAM 1 to 12 MB (default 12 MB) |
+| CPU / RAM | Motorola 68000 (the X68030's 68030 with `--cpu 68030`), RAM 1 to 12 MB (default 12 MB). The X68030 takes 16 MB of expansion RAM with `--ext-mem` |
 | Clock | 10 / 16 / 25 / 33 / 50 / 66 / 75 / 100 / 150 / 200 / 250 MHz |
 | Video | TVRAM/GVRAM, CRTC, palette, sprites, BG, plane compositing |
 | Peripherals | MFP, FDC, DMAC, SASI, RTC (RP5C15) |
@@ -181,6 +181,24 @@ The same writes, elapsed time and mixing were fed to arcl's C code (fmgen's YMF2
 - MU4's EXPCL / EXREQ timing table is not ported. Its effect cannot be read from outside in arcl either, so the sound and the readable values are the same.
 - The FM timers advance once per scanline, as the YM2151's do. arcl advances them about every 200 cycles, so an interrupt can come up to one line (about 64 µs) later.
 - A machine reset returns it to the power-on state. arcl initializes it once, when the program starts.
+
+## X68030 (`--cpu 68030`)
+
+With `--cpu 68030` the emulator starts as an X68030. The CPU is the 68030 integer unit and PMMU, matched instruction by instruction against the Musashi build (MAME version, 68030 mode) that arcl_windows_x68k uses for the X68030 (the comparison tools are in [tools/m30/](tools/m30/README.md)).
+
+- **ROMs:** the IPL ROM is `iplrom30.dat` (`iplrom.dat` if it is missing). `$FC0000`-`$FDFFFF` holds `rom30.dat` (its first 8 KB is the internal SCSI ROM); when that ROM is missing from it, `scsiinrom.dat` is laid over the start. With neither, the IPL ROM is mirrored there. `$FA0000`-`$FAFFFF` mirrors the IPL ROM from `$FF0000`. The SRAM file is `sram030.dat`.
+- **Clock:** 25 MHz unless `--clock` is given. arcl defaults to 10 MHz, so pass `--clock 10` to compare the two under the same conditions.
+- **Expansion RAM:** `--ext-mem` adds 16 MB at `$01000000` (TS-6BE16). Only then are addresses decoded with 32 bits; outside the expansion RAM they wrap to 24 bits.
+- **Bus:** as in arcl, only addresses below `$C00000` past the main RAM size give a bus error. TVRAM stays closed until bits 4-7 of CRTC R21 are set: reads give 0 and writes are dropped, except during the IPL's text setup, where the access is an address error. `$E8E00B` reads `$DC`.
+- **FPU:** none. As in arcl, FPU (cpid 1) instructions are skipped without effect.
+- **State:** the 68030 and PMMU state and the expansion RAM are part of saved states and of run-ahead. A state saved on a different machine (68000 / X68030) or with a different expansion RAM setting is refused.
+- **Debugger:** `arcl_registers` and the other tools show the registers in the 68000's form (SSP is whichever of ISP and MSP is in use). The disassembler is the 68000 one.
+
+The differences from arcl:
+
+- Word and long accesses at odd addresses are split into bytes, as on the real machine. arcl returns 0 for such reads and drops such writes.
+- Writes to ROM are dropped. arcl changes the ROM contents.
+- arcl delays an MFP interrupt when the handler its vector points to is not ready yet; that workaround is not ported.
 
 ## ARCL MCP
 
@@ -334,6 +352,8 @@ arcl_windows_x68k_goose.exe [options] [disk-image]
 | `--dump-after-frames N` | Frame at which the screenshot is taken. Default is 1200 |
 | `--ram N` | Main RAM in MB (1 to 12). Default is 12. `arcl_windows_x68k` defaults to 2, so pass `--ram 2` to compare the two under the same conditions |
 | `--mercury` | Attach the Mercury Unit (PCM and YMF288 at `$ECC000`). `arcl_windows_x68k` always has it, so pass it to compare the two under the same conditions |
+| `--cpu 68000\|68030` | Machine. Default 68000. 68030 is the X68030 (see [X68030](#x68030---cpu-68030)) |
+| `--ext-mem` | Attach the X68030's expansion RAM (16 MB at `$01000000`) |
 | `--help` / `-h` | Show help and exit |
 
 Example of running headlessly for a fixed number of frames and saving a screenshot. When using `--no-window` outside of ARCL, you need either `--frames` or `--dump-frame`.
@@ -404,6 +424,7 @@ goose build src/test_core.goose -o ./test_core
 |---|---|
 | [src/main.goose](src/main.goose) / [src/launch_args.goose](src/launch_args.goose) | Startup, GUI/ARCL event loop / parsing launch arguments |
 | `src/m68k_*` | CPU instructions, MMU |
+| `src/m30_*` | The 68030 integer unit and PMMU, the X68030 bus (checked against Musashi with [tools/m30/](tools/m30/README.md)) |
 | `src/x68k_mfp/fdc/dmac/sasi/rtc.goose` | Peripherals |
 | [src/x68k_dma_bus.goose](src/x68k_dma_bus.goose) | DMAC channel 1-3 transfers (through the MMU; the channel 0 FDC transfer lives in the MMU) |
 | [src/x68k_adpcm.goose](src/x68k_adpcm.goose) / [src/x68k_opm.goose](src/x68k_opm.goose) | ADPCM (MSM6258) / FM synthesis (YM2151, rewritten from fmgen) |
@@ -425,14 +446,14 @@ In the original development tree, release/debug CPU, device, save, lifecycle-man
 
 **This public-distribution layout does not include `test_*.goose`, the corresponding test `.build` files, `tools/architecture/`, or the development `ARCHITECTURE_*.md` files.** The verification described above was performed in the original development tree; it does not mean the same automated tests can be re-run from this folder alone.
 
-A unit test of the core that needs neither BIOS nor disk images is included as [src/test_core.goose](src/test_core.goose). It checks CPU flag computation and instruction execution, exceptions, the key map used for typing, the FDC command tables, DMAC registers the RTC calendar arithmetic, the disassembler's output, breakpoints, the drawing and state round trip of Sylvia and Olivia, and the Mercury Unit's PCM, DMA and interrupt.
+A unit test of the core that needs neither BIOS nor disk images is included as [src/test_core.goose](src/test_core.goose). It checks CPU flag computation and instruction execution, exceptions, the key map used for typing, the FDC command tables, DMAC registers the RTC calendar arithmetic, the disassembler's output, breakpoints, the drawing and state round trip of Sylvia and Olivia, the Mercury Unit's PCM, DMA and interrupt, and the X68030 bus.
 
 ```powershell
 goose build .\src\test_core.goose -o .\test_core.exe
 .\test_core.exe
 ```
 
-It prints `530 / 530 checks passed` when everything passes, and reports each failure and exits with status 1 otherwise. Building with `--debug` also enables the overflow and range checks.
+It prints `548 / 548 checks passed` when everything passes, and reports each failure and exits with status 1 otherwise. Building with `--debug` also enables the overflow and range checks.
 
 ## Troubleshooting and known limitations
 

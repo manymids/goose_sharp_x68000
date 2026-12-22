@@ -59,6 +59,8 @@ extern fn c_gui_take_media_request(path: u8&, cap: i32, path_len: i32&) -> i32;
 extern fn c_mem_set_ram_mb(mb: i32) -> i32;
 extern fn x68k_mem_destroy();
 extern fn c_sram_set_persist(enabled: i32);
+// X68030: IPL ROM は iplrom30.dat を先に探し、SRAM は sram030.dat を読み書きする。x68k_mem_init より前に呼ぶ。
+extern fn c_set_machine030(on: i32);
 
 
 

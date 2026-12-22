@@ -132,7 +132,7 @@ hdd=
 
 | 項目 | 実装・範囲 |
 |---|---|
-| CPU / RAM | Motorola 68000、RAM 1〜12MB（既定12MB） |
+| CPU / RAM | Motorola 68000（`--cpu 68030` で X68030 の 68030）、RAM 1〜12MB（既定12MB）。X68030 は `--ext-mem` で拡張RAM 16MB |
 | クロック | 10 / 16 / 25 / 33 / 50 / 66 / 75 / 100 / 150 / 200 / 250 MHz |
 | 映像 | TVRAM/GVRAM、CRTC、パレット、スプライト、BG、面の合成 |
 | 周辺機器 | MFP、FDC、DMAC、SASI、RTC（RP5C15）の実装 |
@@ -180,6 +180,24 @@ arcl のC実装（fmgen の YMF288 と `mercury.c`）に同じ書き込み、時
 - MU4 の EXPCL / EXREQ の時刻表は移していません。arcl でもその結果は外から読めないので、出る音と読める値は変わりません。
 - FM音源のタイマは、YM2151 と同じく走査線ごとに進めます。arcl はおよそ200サイクルごとなので、割り込みが最大1ライン（約64µs）遅れることがあります。
 - 機械のリセットで電源を入れ直した状態に戻します。arcl はプログラムの起動時に一度だけ初期化します。
+
+## X68030（`--cpu 68030`）
+
+`--cpu 68030` を付けると X68030 として起動します。CPU は 68030 の整数部と PMMU で、arcl_windows_x68k が X68030 に使う Musashi（MAME 版、68030 の設定）と1命令ずつ比べて合わせています（照合の道具は [tools/m30/](tools/m30/README.md)）。
+
+- **ROM:** IPL ROM は `iplrom30.dat`（なければ `iplrom.dat`）。`$FC0000`〜`$FDFFFF` には `rom30.dat`（先頭8KBは内蔵SCSIのROM）を置き、内蔵SCSIのROMが入っていなければ `scsiinrom.dat` を重ねます。どちらもなければ IPL ROM の写しを置きます。`$FA0000`〜`$FAFFFF` は `$FF0000` からの IPL ROM の写しです。SRAM は `sram030.dat` です。
+- **クロック:** 指定がなければ 25MHz です。arcl の既定は10MHzなので、同じ条件で比べるときは `--clock 10` を付けます。
+- **拡張RAM:** `--ext-mem` で `$01000000` から16MB（TS-6BE16）を付けます。付けたときだけ番地を32ビットで見て、拡張RAMの外は24ビットに折り返します。
+- **バス:** arcl と同じく、バスエラーになるのはメインRAMの大きさを超えた `$C00000` 未満の番地だけです。TVRAM は CRTC R21 の bit4〜7 が立つまで閉じていて、読むと0、書いても捨てます。IPL のテキストの初期化の途中だけはアドレスエラーにします。`$E8E00B` は `$DC` を返します。
+- **FPU:** ありません。arcl と同じく、FPU（cpid 1）の命令は何もせずに飛ばします。
+- **保存:** 68030 と PMMU の状態、拡張RAMはステートの保存・復元と先読みに含みます。機械（68000 / X68030）や拡張RAMの有無が違うステートは読み込みません。
+- **デバッガ:** `arcl_registers` などは 68000 と同じ形で見せます（SSP は今使っている ISP か MSP）。逆アセンブラは 68000 のものです。
+
+arcl との違いは次のとおりです。
+
+- 奇数番地へのワードとロングの読み書きは、実機と同じくバイトに分けて行います。arcl は読み出しに0を返し、書き込みを捨てます。
+- ROM への書き込みは捨てます。arcl は ROM の中身を書き換えます。
+- MFP の割り込みのベクタの先がまだ使えないときに割り込みを遅らせる arcl の工夫は入れていません。
 
 ## ARCL MCP
 
@@ -333,6 +351,8 @@ arcl_windows_x68k_goose.exe [options] [disk-image]
 | `--dump-after-frames N` | 画面保存するフレーム。初期値1200 |
 | `--ram N` | メインRAMのMB数（1〜12）。初期値12。`arcl_windows_x68k` の既定は2なので、同じ条件で比べるときは `--ram 2` |
 | `--mercury` | Mercury Unit（PCMとYMF288、`$ECC000`）を付ける。`arcl_windows_x68k` は常に付いているので、同じ条件で比べるときは付ける |
+| `--cpu 68000\|68030` | 機械。初期値68000。68030 は X68030（[X68030](#x68030--cpu-68030) を参照） |
+| `--ext-mem` | X68030 の拡張RAM（`$01000000` から16MB）を付ける |
 | `--help` / `-h` | ヘルプを表示して終了 |
 
 ヘッドレスで一定フレームを実行し、画面を保存する例です。ARCL以外で `--no-window` を使う場合は、`--frames` または `--dump-frame` が必要です。
@@ -403,6 +423,7 @@ goose build src/test_core.goose -o ./test_core
 |---|---|
 | [src/main.goose](src/main.goose) / [src/launch_args.goose](src/launch_args.goose) | 起動・GUI/ARCLのイベントループ / 起動引数の解釈 |
 | `src/m68k_*` | CPU命令・MMU |
+| `src/m30_*` | 68030の整数部とPMMU、X68030のバス（[tools/m30/](tools/m30/README.md) で Musashi と照合） |
 | `src/x68k_mfp/fdc/dmac/sasi/rtc.goose` | 周辺機器 |
 | [src/x68k_dma_bus.goose](src/x68k_dma_bus.goose) | DMACのch1〜3の転送（MMUの読み書きを通る。ch0のFDC転送はMMUの側） |
 | [src/x68k_adpcm.goose](src/x68k_adpcm.goose) / [src/x68k_opm.goose](src/x68k_opm.goose) | ADPCM（MSM6258） / FM音源（YM2151。fmgenを書き直したもの） |
@@ -424,14 +445,14 @@ goose build src/test_core.goose -o ./test_core
 
 **この公開用構成には `test_*.goose`、対応するテスト用 `.build`、`tools/architecture/`、開発用 `ARCHITECTURE_*.md` は含まれていません。** 記載した検証は元の開発ツリーで実施した結果で、このフォルダだけで同じ自動テストを再実行できるという意味ではありません。
 
-BIOSもディスクイメージも使わないコアの単体テストとして [src/test_core.goose](src/test_core.goose) を同梱しています。CPUのフラグ計算と命令実行、例外、キー入力の対応表、FDCのコマンド表、DMACのレジスタ、RTCの暦計算、逆アセンブラの出力、GUI設定の解析と書き出し、先読みの間のディスク書き込みの取り消し、ブレークポイント、Sylvia・Oliviaの描画とステートの往復、Mercury Unit のPCM・DMA・割り込みを確認します。
+BIOSもディスクイメージも使わないコアの単体テストとして [src/test_core.goose](src/test_core.goose) を同梱しています。CPUのフラグ計算と命令実行、例外、キー入力の対応表、FDCのコマンド表、DMACのレジスタ、RTCの暦計算、逆アセンブラの出力、GUI設定の解析と書き出し、先読みの間のディスク書き込みの取り消し、ブレークポイント、Sylvia・Oliviaの描画とステートの往復、Mercury Unit のPCM・DMA・割り込み、X68030 のバスを確認します。
 
 ```powershell
 goose build .\src\test_core.goose -o .\test_core.exe
 .\test_core.exe
 ```
 
-すべて通ると `530 / 530 checks passed` と表示し、失敗があれば内容を出して終了コード1で終わります。`--debug` を付けてビルドすると、桁あふれと範囲の検査も有効になります。
+すべて通ると `548 / 548 checks passed` と表示し、失敗があれば内容を出して終了コード1で終わります。`--debug` を付けてビルドすると、桁あふれと範囲の検査も有効になります。
 
 ## 困ったとき・既知の制限
 

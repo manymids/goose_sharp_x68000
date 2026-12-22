@@ -1665,7 +1665,7 @@ fn tool_read_mem(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:]) {
     let hex_chars = "0123456789abcdef";
     var data_hex: u8[>..] = [];
     for i in read_len {
-        let b = emu.mmu.peek8(addr + (i as u32));
+        let b = emu.peek8(addr + (i as u32));
         data_hex.push(hex_chars[((b >> 4) & 0x0F) as i32]);
         data_hex.push(hex_chars[(b & 0x0F) as i32]);
     }
@@ -1822,7 +1822,7 @@ fn tool_write_mem(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:]) {
     for i: i32 in nbytes {
         let hi = hex_nibble(hexdata[i * 2]);
         let lo = hex_nibble(hexdata[i * 2 + 1]);
-        emu.mmu.write8(addr + (i as u32), ((hi << 4) | lo) as u8);
+        emu.poke8(addr + (i as u32), ((hi << 4) | lo) as u8);
     }
     var addr_hex: u8[>..] = [];
     hex_u32(addr, addr_hex);

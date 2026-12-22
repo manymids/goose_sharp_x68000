@@ -29,6 +29,7 @@ import .x68k_sylvia;
 import .x68k_olivia;
 import .x68k_mercury;
 import .x68k_dma_bus;
+import .m30_bus;
 
 var g_checks = 0;
 var g_failures = 0;
@@ -916,6 +917,14 @@ fn test_launch_args() {
     o = LaunchOptions {};
     check("args: --mercury attaches the Mercury Unit", launch::parse(["--mercury"], o) == "" && o.mercury);
     o = LaunchOptions {};
+    check("args: --cpu 68030 picks the X68030", launch::parse(["--cpu", "68030", "--ext-mem"], o) == "" && o.machine030 && o.ext_mem);
+    o = LaunchOptions {};
+    check("args: --cpu 68000 is the default machine", launch::parse(["--cpu", "68000"], o) == "" && !o.machine030);
+    o = LaunchOptions {};
+    check("args: --cpu rejects other CPUs", launch::parse(["--cpu", "68040"], o) == "--cpu must be 68000 or 68030\n");
+    o = LaunchOptions {};
+    check("args: --ext-mem needs the X68030", launch::parse(["--ext-mem"], o) == "--ext-mem needs --cpu 68030\n");
+    o = LaunchOptions {};
     check("args: --ram out of range", launch::parse(["--ram", "13"], o) == "--ram must be 1 to 12\n");
     o = LaunchOptions {};
     check("args: --run-ahead", launch::parse(["--run-ahead", "2"], o) == "" && o.run_ahead == 2 && o.ahead_set);
@@ -1365,6 +1374,51 @@ fn mercury_fm(reg: u8, val: u8) {
     g_mmu.write8(0xECC0C3, val);
 }
 
+// X68030 のバス (m30_bus): バスエラー、拡張 RAM、閉じた TVRAM、ROM の写し、SASI / SCSI の空き。
+fn test_m30_bus() {
+    fresh();
+    let m .= g_mmu;
+    m30::bus_clear_fault(m);
+    let limit = x68k_ram_limit() as! u32;
+    check("m30 bus: RAM reads back", { m30::bus_w32(m, 0x1000, 0x11223344); m30::bus_r32(m, 0x1000) == 0x11223344 });
+    m30::bus_r8(m, limit);
+    check("m30 bus: past the RAM size is a bus error", m30::bus_fault(m) && !m30::bus_fault_aerr(m) && m30::bus_fault_addr(m) == limit);
+    check_eq("m30 bus: after a failure, reads give 0", m30::bus_r32(m, 0x1000), 0);
+    m30::bus_clear_fault(m);
+    m30::bus_r8(m, 0xE9C001);
+    check("m30 bus: an I/O port is no bus error", !m30::bus_fault(m));
+
+    g_m30_ext_on = false;
+    m30::bus_w32(m, 0x01001000, 0x55667788);
+    check_eq("m30 bus: without --ext-mem, $01001000 is RAM $001000", m30::bus_r32(m, 0x1000), 0x55667788);
+    g_m30_ext_on = true;
+    m30::bus_w32(m, 0x01001000, 0x99AABBCC);
+    check("m30 bus: --ext-mem has its own RAM at $01000000", m30::bus_r32(m, 0x01001000) == 0x99AABBCC && m30::bus_r32(m, 0x1000) == 0x55667788);
+    g_m30_ext_on = false;
+
+    m.crtc_regs[CRTC_R21_LO] = 0;
+    m30::bus_w16(m, 0xE00000, 0x1234);
+    check("m30 bus: closed TVRAM drops the write without a fault", !m30::bus_fault(m) && m.tvram[0] == 0 && m30::bus_r16(m, 0xE00000) == 0);
+    m.crtc_regs[CRTC_R21_LO] = 0xF0;
+    m30::bus_w16(m, 0xE00000, 0x1234);
+    check_eq("m30 bus: open TVRAM takes the write", m30::bus_r16(m, 0xE00000), 0x1234);
+    m.crtc_regs[CRTC_R21_LO] = 0;
+    m30::bus_w8(m, 0xCBC, 0x10);
+    m30::bus_r8(m, 0xE00000);
+    check("m30 bus: closed TVRAM during the IPL text setup is an address error", m30::bus_fault_aerr(m) && m30::bus_fault_addr(m) == 0xE00000);
+    m30::bus_clear_fault(m);
+    m30::bus_w8(m, 0xCBC, 0);
+
+    var mirror_ok = true;
+    for k: u32 in 64 { if m30::bus_r8(m, 0xFA0000 + k) != x68k_ipl_read(0x10000 + (k as! i32)) { mirror_ok = false; } }
+    check("m30 bus: $FA0000 mirrors the IPL ROM at $FF0000", mirror_ok);
+    check("m30 bus: no SASI at $E96000", m30::bus_r8(m, 0xE96001) == 0 && m30::bus_r8(m, 0xE96003) == 0xFF);
+    check("m30 bus: the SCSI controller has nothing attached", m30::bus_r8(m, 0xE96021) == 0x80 && m30::bus_r8(m, 0xE9602B) == 0);
+    check_eq("m30 bus: no external SCSI ROM", m30::bus_r8(m, 0xEA0044), 0xFF);
+    check("m30 bus: the CPU type port reads $DC", { m.sysport_cputype = 0xDC; m30::bus_r8(m, 0xE8E00B) == 0xDC });
+    m.sysport_cputype = 0xFF;
+}
+
 fn test_mercury() {
     fresh();
     mcry::set_enabled(false);
@@ -1466,6 +1520,7 @@ fn main() {
     test_sylvia();
     test_olivia();
     test_mercury();
+    test_m30_bus();
     print(g_checks - g_failures, " / ", g_checks, " checks passed");
     if g_failures > 0 { exit(1); }
 }

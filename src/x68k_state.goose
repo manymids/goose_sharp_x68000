@@ -18,6 +18,9 @@ import .x68k_input;
 import .x68k_sylvia;
 import .x68k_olivia;
 import .x68k_mercury;
+import .m30_cpu;
+import .m30_mmu;
+import .m30_bus;
 namespace state;
 
 // チェックポイントの置き場所の種類: 保存スロット、名前付きのスナップショット、巻き戻し。
@@ -34,20 +37,23 @@ let ::STATE_REWIND = state::Bank.Rewind;
 // 版の違う記録は読めない。
 // v9: バスの失敗の種類 (MMU の fault) を enum にした。
 // v10: MMU に SCC (マウス) を足した。
-let ::STATE_VERSION = 13;
+// v14: X68030 (68030、PMMU、拡張 RAM) を足した。
+let ::STATE_VERSION = 14;
 
 // blob の内訳。この順に並ぶ。
 struct BlobLayout {
     ram_bytes: i64 = 0,
     image_bytes: i64[DISK_IMAGES] = [0; DISK_IMAGES],
     native_bytes: i64 = 0,   // Sylvia、Olivia、Mercury Unit の状態 (native_save)
+    ext_bytes: i64 = 0,      // X68030 の拡張 RAM (--ext-mem のときだけ)
 }
 
 let SECTION_RAM = 0;
 let SECTION_SRAM = 1;
 let SECTION_IMAGES = 2; // ここから DISK_IMAGES 個
 let SECTION_NATIVE = 5;
-let SECTIONS = 6;
+let SECTION_EXT = 6;
+let SECTIONS = 7;
 
 // 拡張機器 (Sylvia、Olivia、Mercury Unit) の状態。それぞれの直列化を 1 つずつのイメージにして並べる。
 fn native_save(out: u8[>..]&) {
@@ -87,6 +93,7 @@ fn section_bytes(layout: BlobLayout&, which: i64) -> i64 {
     if which == SECTION_RAM { return layout.ram_bytes; }
     if which == SECTION_SRAM { return SRAM_BYTES; }
     if which == SECTION_NATIVE { return layout.native_bytes; }
+    if which == SECTION_EXT { return layout.ext_bytes; }
     return layout.image_bytes[which - SECTION_IMAGES];
 }
 
@@ -106,6 +113,9 @@ struct X68kCheckpoint {
     saved: bool = false,
     version: i32 = 0,
     cpu: M68kCPU = M68kCPU {},
+    machine030: bool = false,
+    cpu30: Cpu30 = Cpu30 {},
+    pmmu30: m30::Pmmu30 = m30::Pmmu30 {},
     mmu: M68kMMU = M68kMMU {},
     total_frames: i64 = 0,
     total_cycles: i64 = 0,
@@ -167,6 +177,8 @@ fn saved(bank: Bank, idx: i32) -> bool {
 fn record_ok(r: X68kCheckpoint&, blob: u8[:]) -> bool {
     let layout .= r.layout;
     if layout.ram_bytes != x68k_ram_limit() { return false; }
+    if r.machine030 != g_machine030 { return false; }
+    if layout.ext_bytes != (if g_m30_ext_on { M30_EXT_BYTES } else { 0 }) { return false; }
     if c_cpu_mhz_ok(r.clock_mhz) == 0 { return false; }
     guard disk::state_ok(r.disk, layout.image_bytes) else { return false; }
     guard blob.len == total_bytes(layout) else { return false; }
@@ -198,7 +210,8 @@ fn capture(emu: X68kEmulator&, bank: Bank, idx: i32) -> bool {
 
     var native: u8[>..] = [];
     native_save(native);
-    var layout = BlobLayout { ram_bytes: x68k_ram_limit(), native_bytes: native.len };
+    var layout = BlobLayout { ram_bytes: x68k_ram_limit(), native_bytes: native.len,
+        ext_bytes: if g_m30_ext_on { M30_EXT_BYTES } else { 0 } };
     for which in DISK_IMAGES { layout.image_bytes[which] = disk::image_bytes(which); }
 
     // 先に新しい blob を作る。失敗したら前の内容がそのまま残る。
@@ -210,10 +223,15 @@ fn capture(emu: X68kEmulator&, bank: Bank, idx: i32) -> bool {
         copy_into(section(layout, blob, SECTION_IMAGES + which), disk::image(which));
     }
     copy_into(section(layout, blob, SECTION_NATIVE), native[..]);
+    if layout.ext_bytes > 0 { copy_into(section(layout, blob, SECTION_EXT), g_m30_ext_mem[..]); }
     if previous.len > 0 { g_blob_pool.free_slice(g_blob_pool[previous.at..previous.at + previous.len]); }
 
     let slot .= g_checkpoints[at];
+    emu.commit_view();
     slot.cpu = emu.cpu;
+    slot.machine030 = g_machine030;
+    slot.cpu30 = emu.cpu30;
+    slot.pmmu30 = m30::g_pm;
     slot.mmu = emu.mmu;
     slot.total_frames = emu.total_frames;
     slot.total_cycles = emu.total_cycles;
@@ -239,7 +257,11 @@ fn restore(emu: X68kEmulator&, bank: Bank, idx: i32) -> bool {
     disk::restore(slot.disk, section(layout, blob, SECTION_IMAGES), section(layout, blob, SECTION_IMAGES + 1),
         section(layout, blob, SECTION_IMAGES + 2));
     native_load(section(layout, blob, SECTION_NATIVE), true);
+    if layout.ext_bytes > 0 { copy_into(g_m30_ext_mem[..], section(layout, blob, SECTION_EXT)); }
     emu.cpu = slot.cpu;
+    emu.cpu30 = slot.cpu30;
+    m30::g_pm = slot.pmmu30;
+    m30::bus_clear_fault(emu.mmu);
     emu.mid_frame = false;   // 保存した状態はフレームの境目から続ける
     emu.break_skip = false;
     emu.mmu = slot.mmu;

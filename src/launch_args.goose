@@ -24,6 +24,8 @@ struct Options {
     help: bool = false,
     ram_mb: i32 = 12,       // --ram。メイン RAM の MB (1-12)。arcl_windows_x68k の既定は 2
     mercury: bool = false,  // --mercury。Mercury Unit を付ける。arcl_windows_x68k は常に付いている
+    machine030: bool = false, // --cpu 68030。X68030 (68030、IPLROM30、ROM30)
+    ext_mem: bool = false,    // --ext-mem。X68030 の拡張 RAM (TS-6BE16、16 MB)
     // 指定されたかどうか。指定のないものは、GUI では保存してある設定で補う。
     frames_set: bool = false,
     sys_set: bool = false,
@@ -51,7 +53,8 @@ fn number(text: const u8[:], lo: i64, hi: i64) -> i64, bool {
 // 値を取るオプションかどうか。
 fn takes_value(arg: const u8[:]) -> bool {
     return arg == "--mode" || arg == "--system-dir" || arg == "--clock" || arg == "--scale" || arg == "--frames"
-        || arg == "--dump-frame" || arg == "--dump-after-frames" || arg == "--mcp-layers" || arg == "--ram" || arg == "--run-ahead";
+        || arg == "--dump-frame" || arg == "--dump-after-frames" || arg == "--mcp-layers" || arg == "--ram" || arg == "--run-ahead"
+        || arg == "--cpu" || arg == "--machine";
 }
 
 // 値を取るオプション 1 つを opt に反映する。問題があればその説明を返す。
@@ -94,6 +97,10 @@ fn apply_value(opt: Options&, name: const u8[:], value: const u8[:]) -> const u8
         guard ok else { return "--run-ahead must be 0 to 4\n"; }
         opt.run_ahead = n as i32;
         opt.ahead_set = true;
+    } else if name == "--cpu" || name == "--machine" {
+        if value == "68000" || value == "000" || value == "x68000" || value == "X68000" { opt.machine030 = false; }
+        else if value == "68030" || value == "030" || value == "x68030" || value == "X68030" { opt.machine030 = true; }
+        else { return "--cpu must be 68000 or 68030\n"; }
     } else if name == "--ram" {
         let n, ok = number(value, 1, 12);
         guard ok else { return "--ram must be 1 to 12\n"; }
@@ -124,6 +131,10 @@ fn parse(args: const u8[:][:], opt: Options&) -> const u8[:] {
             opt.no_window = true;
         } else if !positional && arg == "--mercury" {
             opt.mercury = true;
+        } else if !positional && arg == "--ext-mem" {
+            opt.ext_mem = true;
+        } else if !positional && arg == "--no-ext-mem" {
+            opt.ext_mem = false;
         } else if !positional && (arg == "-768" || arg == "--768" || arg == "-512" || arg == "--512") {
             opt.screen_w = if arg == "-512" || arg == "--512" { 512 } else { 768 };
             opt.mode_set = true;
@@ -139,6 +150,7 @@ fn parse(args: const u8[:][:], opt: Options&) -> const u8[:] {
         }
     }
     if opt.help { return ""; }
+    if opt.ext_mem && !opt.machine030 { return "--ext-mem needs --cpu 68030\n"; }
     if opt.no_window && !opt.mcp_mode && !opt.frames_set && opt.dump_path.len == 0 {
         return "--no-window requires --frames N or --dump-frame PATH\n";
     }

@@ -15,6 +15,7 @@ import .x68k_disk;
 import .x68k_output;
 import .x68k_ahead;
 import .x68k_mercury;
+import .m30_bus;
 
 fn launch_error(message: const u8[:]) {
     write_stderr(message);
@@ -39,6 +40,9 @@ fn print_help() {
         "  --dump-after-frames N  Screenshot frame (default: 1200)\n",
         "  --ram N              Main RAM in MB, 1-12 (default: 12)\n",
         "  --mercury            Attach a Mercury Unit at $ECC000 (PCM, YMF288)\n",
+        "  --cpu 68000|68030    Machine: X68000 (default) or X68030 (iplrom30.dat, rom30.dat, sram030.dat;\n",
+        "                       default clock 25)\n",
+        "  --ext-mem            X68030 only: 16 MB expansion RAM at $01000000 (TS-6BE16)\n",
         "  --help               Show this help\n",
         "No default disk. GUI preferences: arcl_windows_x68k_goose.ini in the working directory\n"));
 }
@@ -58,6 +62,7 @@ fn print_banner(content_path: const u8[:], sys_dir: const u8[:]) {
     print("CPU, devices and sound in Goose; host (Win32 or SDL2) in C");
     print("Content Disk : ", content_path);
     print("System ROMs  : ", sys_dir);
+    print("Machine      : ", if g_machine030 { if g_m30_ext_on { "X68030 (68030, 16 MB expansion RAM)" } else { "X68030 (68030)" } } else { "X68000 (68000)" });
     print("Clock / RAM  : ", c_get_cpu_mhz(), " MHz / ", x68k_ram_limit() / 1048576, " MB");
     print("Floppy Loaded: ", if disk::fd_loaded(0) { "Yes" } else { "No" });
     print("-------------------------------------------------");
@@ -352,7 +357,7 @@ fn main() {
     // ARCL とヘッドレス実行は毎回同じ SRAM から始める。終了時に sram.dat を書き戻すのは GUI だけ。
     c_sram_set_persist(if gui_preferences { 1 } else { 0 });
     if !opt.sys_set { sys_dir.clear(); sys_dir.append(config::path(GUI_BIOS)); }
-    if !opt.clock_set { clock_mhz = config::int_value(GUI_CLOCK); }
+    if !opt.clock_set { clock_mhz = if opt.machine030 { 25 } else { config::int_value(GUI_CLOCK) }; }
     if !opt.mode_set { screen_w = config::int_value(GUI_WIDTH); }
     if !opt.scale_set { scale = config::int_value(GUI_SCALE); }
     let run_ahead = if opt.ahead_set { opt.run_ahead } else { config::int_value(GUI_AHEAD) };
@@ -365,6 +370,9 @@ fn main() {
         launch_error("--clock must be 10, 16, 25, 33, 50, 66, 75, 100, 150, 200, or 250\n");
     }
     mcry::set_enabled(opt.mercury);
+    g_machine030 = opt.machine030;
+    g_m30_ext_on = opt.machine030 && opt.ext_mem;
+    c_set_machine030(if opt.machine030 { 1 } else { 0 }); // IPL ROM と SRAM のファイル名
     if c_mem_set_ram_mb(opt.ram_mb) == 0 {
         write_stderr("failed to set RAM size\n");
         return;
@@ -374,7 +382,7 @@ fn main() {
     let mem_ok = x68k_mem_init(sys_dir[..]);
     if mem_ok != 0 { config::set_path(GUI_BIOS, sys_dir[..]); } // 保存するときに書く BIOS のフォルダ
     if mem_ok == 0 {
-        write_stderr(str("Could not initialize BIOS/memory from: ", sys_dir, " (iplrom.dat 128 KiB, cgrom.dat 768 KiB required)\n"));
+        write_stderr(str("Could not initialize BIOS/memory from: ", sys_dir, " (", if opt.machine030 { "iplrom30.dat or iplrom.dat" } else { "iplrom.dat" }, " 128 KiB, cgrom.dat 768 KiB required)\n"));
         if !mcp_mode && !no_window { c_startup_error(); }
         exit(1);
     }
@@ -389,6 +397,11 @@ fn main() {
                 launch_error("disk image could not be loaded\n");
             }
         }
+    }
+
+    if opt.machine030 {
+        let note = m30::load_rom30(sys_dir[..]);
+        if note.len > 0 && !mcp_mode { write_stderr(note); }
     }
 
     // Goose ネイティブ X68000 エミュレータ本体の初期化

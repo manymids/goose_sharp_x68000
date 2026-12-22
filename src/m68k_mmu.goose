@@ -513,7 +513,7 @@ fn read_sysport(mmu: M68kMMU&, a: u32) -> u8 {
         if reg == 0 { return 0xF0 | mmu.sysport_contrast; }
         if reg == 1 { return 0xF0 | mmu.sysport_monitor; }
         if reg == 3 { return 0xF0 | mmu.sysport_keyctrl; }
-        if reg == 5 { return 0xF0 | mmu.sysport_cputype; }
+        if reg == 5 { return mmu.sysport_cputype; } // 68000 は $FF、X68030 は $DC (上位のビットを足さない)
     }
     return 0xFF;
 }
