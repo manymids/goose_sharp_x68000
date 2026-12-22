@@ -346,7 +346,7 @@ static void cpu_clock_check_menu(void) {
     if (!g_clock_menu) return;
     idx = cpu_clock_index(g_cpu_mhz);
     if (idx < 0) idx = 0;
-    CheckMenuRadioItem(g_clock_menu, 501, 509, 501 + idx, MF_BYCOMMAND);
+    CheckMenuRadioItem(g_clock_menu, 501, 500 + X68K_CPU_CLOCK_COUNT, 501 + idx, MF_BYCOMMAND);
 }
 
 void host_cpu_clock_changed(void) {
@@ -363,6 +363,24 @@ void host_run_ahead_changed(void) {
     run_ahead_check_menu();
 }
 
+/* CPU menu: 901 68000, 902 68030, 903 68040. The X68030 ones are grey without iplrom30.dat and
+ * rom30.dat; all three are grey while ARCL MCP drives the machine. */
+static HMENU g_cpu_menu = NULL;
+
+static void cpu_choice_check_menu(void) {
+    int i;
+    if (!g_cpu_menu) return;
+    for (i = 0; i < 3; i++) {
+        int ok = g_cpu_switchable && (i == 0 || g_cpu30_ok);
+        EnableMenuItem(g_cpu_menu, 901 + i, MF_BYCOMMAND | (ok ? MF_ENABLED : MF_GRAYED));
+    }
+    CheckMenuRadioItem(g_cpu_menu, 901, 903, 901 + g_cpu_choice, MF_BYCOMMAND);
+}
+
+void host_cpu_choice_changed(void) {
+    cpu_choice_check_menu();
+}
+
 void c_startup_error(void) {
     MessageBoxA(NULL, "Could not load the X68000 BIOS.\nPlace iplrom.dat (128 KiB) and cgrom.dat (768 KiB) in .\\keropi\nrelative to the working directory, or pass --system-dir PATH.\nSee README.md for setup.",
                 "Goose X68000 - BIOS setup", MB_OK | MB_ICONERROR);
@@ -372,9 +390,13 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
     switch (msg) {
         case WM_COMMAND: {
             int id = LOWORD(wParam);
-            if (id >= 501 && id <= 509) {
+            if (id >= 501 && id <= 500 + X68K_CPU_CLOCK_COUNT) {
                 c_set_cpu_mhz(k_cpu_clocks[id - 501]);
                 g_settings_changed = 1;
+                return 0;
+            }
+            if (id >= 901 && id <= 903) {
+                cpu_choice_request(id - 901);
                 return 0;
             }
             if (id >= 601 && id <= 605) {
@@ -394,6 +416,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             if (id >= 711 && id <= 713) { g_pending_cmd = 21 + (int)(id - 711); return 0; }
             switch (id) {
                 case 103: g_pending_cmd = 3; break; // Reset
+                case 105: g_pending_cmd = 4; break; // Pause / Resume
+                case 106: g_pending_cmd = 5; break; // Save Screenshot
                 case 104: g_is_open = false; DestroyWindow(hwnd); break;
                 case 201: win32_set_scale(1); break;
                 case 202: win32_set_scale(2); break;
@@ -476,6 +500,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             uint32_t mask = 0;
             switch (wParam) {
                 case VK_F5: if (down) g_pending_cmd = 3; break;
+                case VK_PAUSE: if (down && !repeat) g_pending_cmd = 4; break;
                 case VK_ESCAPE: if (down) mask = (1 << 8); break;
                 default: break;
             }
@@ -666,6 +691,8 @@ bool win32_ui_init(X68kByteView title_bytes, int w, int h, int scale) {
     // File Menu
     HMENU hFileMenu = CreatePopupMenu();
     AppendMenuA(hFileMenu, MF_STRING, 103, "&Reset\tF5");
+    AppendMenuA(hFileMenu, MF_STRING, 105, "&Pause / Resume\tPause");
+    AppendMenuA(hFileMenu, MF_STRING, 106, "Save &Screenshot (PNG)");
     AppendMenuA(hFileMenu, MF_SEPARATOR, 0, NULL);
     AppendMenuA(hFileMenu, MF_STRING, 104, "E&xit\tAlt+F4");
     AppendMenuA(hMenuBar, MF_POPUP, (UINT_PTR)hFileMenu, "&File");
@@ -698,17 +725,21 @@ bool win32_ui_init(X68kByteView title_bytes, int w, int h, int scale) {
     AppendMenuA(hMenuBar, MF_POPUP, (UINT_PTR)hViewMenu, "&View");
 
     g_clock_menu = CreatePopupMenu();
-    AppendMenuA(g_clock_menu, MF_STRING, 501, "10 MHz");
-    AppendMenuA(g_clock_menu, MF_STRING, 502, "16 MHz");
-    AppendMenuA(g_clock_menu, MF_STRING, 503, "25 MHz");
-    AppendMenuA(g_clock_menu, MF_STRING, 504, "50 MHz");
-    AppendMenuA(g_clock_menu, MF_STRING, 505, "75 MHz");
-    AppendMenuA(g_clock_menu, MF_STRING, 506, "100 MHz");
-    AppendMenuA(g_clock_menu, MF_STRING, 507, "150 MHz");
-    AppendMenuA(g_clock_menu, MF_STRING, 508, "200 MHz");
-    AppendMenuA(g_clock_menu, MF_STRING, 509, "250 MHz");
+    for (int i = 0; i < X68K_CPU_CLOCK_COUNT; i++) {
+        char label[16];
+        snprintf(label, sizeof(label), "%d MHz", k_cpu_clocks[i]);
+        AppendMenuA(g_clock_menu, MF_STRING, (UINT_PTR)(501 + i), label);
+    }
     AppendMenuA(hMenuBar, MF_POPUP, (UINT_PTR)g_clock_menu, "&Clock");
     cpu_clock_check_menu();
+
+    // CPU: switching resets the machine (the X68030 ones need iplrom30.dat and rom30.dat)
+    g_cpu_menu = CreatePopupMenu();
+    AppendMenuA(g_cpu_menu, MF_STRING, 901, "68&000 (X68000)");
+    AppendMenuA(g_cpu_menu, MF_STRING, 902, "68&030 (X68030)");
+    AppendMenuA(g_cpu_menu, MF_STRING, 903, "68&040 (X68030 + 68040)");
+    AppendMenuA(hMenuBar, MF_POPUP, (UINT_PTR)g_cpu_menu, "C&PU");
+    cpu_choice_check_menu();
 
     // Run-ahead: show the screen N frames ahead to cut input lag
     g_ahead_menu = CreatePopupMenu();
@@ -851,6 +882,7 @@ void win32_ui_destroy(void) {
         g_hwnd = NULL;
     }
     g_clock_menu = NULL;
+    g_cpu_menu = NULL;
     g_ahead_menu = NULL;
     g_mouse_menu = NULL;
     g_mouse_captured = false;

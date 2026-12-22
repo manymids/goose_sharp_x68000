@@ -22,7 +22,7 @@ extern int g_src_w, g_src_h;
 /* Window state that the frontend loop collects once per frame. */
 extern int g_scale;
 extern uint32_t g_keys;              /* bit 8: Esc held */
-extern int g_pending_cmd;            /* 3 reset, 11-13 save slot, 21-23 load slot */
+extern int g_pending_cmd;            /* 3 reset, 4 pause/resume, 5 screenshot, 11-13 save slot, 21-23 load slot */
 extern int g_settings_changed;
 extern int g_menu_width;
 
@@ -41,8 +41,16 @@ extern int g_cpu_mhz;
 extern int g_run_ahead;
 int cpu_clock_index(int mhz);
 
+/* CPU menu (0 = 68000, 1 = 68030, 2 = 68040): what runs, whether the X68030 ROMs are there, whether
+ * the menu may switch now. A pick goes through cpu_choice_request. */
+extern int g_cpu_choice;
+extern int g_cpu30_ok;
+extern int g_cpu_switchable;
+void cpu_choice_request(int choice);
+
 /* Each host defines these: they show a changed setting in the host's menu, if it has one. */
 void host_cpu_clock_changed(void);
 void host_run_ahead_changed(void);
+void host_cpu_choice_changed(void);
 
 #endif

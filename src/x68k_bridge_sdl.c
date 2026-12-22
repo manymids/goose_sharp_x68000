@@ -213,6 +213,7 @@ bool c_host_mouse(int32_t *dx, int32_t *dy, int32_t *buttons) {
 /* No menu to tick on Linux. */
 void host_cpu_clock_changed(void) {}
 void host_run_ahead_changed(void) {}
+void host_cpu_choice_changed(void) {}   /* no menu: the CPU comes from --cpu or the INI */
 
 #ifdef X68K_NO_SDL
 
@@ -444,6 +445,8 @@ uint32_t win32_ui_poll(void) {
                 int down = e.type == SDL_KEYDOWN;
                 SDL_Scancode s = e.key.keysym.scancode;
                 if (s == SDL_SCANCODE_F5) { if (down) g_pending_cmd = 3; break; }   // reset
+                if (s == SDL_SCANCODE_PAUSE) { if (down && !e.key.repeat) g_pending_cmd = 4; break; }       // pause / resume
+                if (s == SDL_SCANCODE_PRINTSCREEN) { if (down && !e.key.repeat) g_pending_cmd = 5; break; } // PNG screenshot
                 if (s == SDL_SCANCODE_F11) {                                           // scale
                     if (down && !e.key.repeat) {
                         g_scale = g_scale == 1 ? 2 : 1;

@@ -55,7 +55,7 @@ goose_sharp_x68000/
     sram.dat       任意: 16,384 bytes（16 KiB）
 ```
 
-ROM はご自身で使用権限を確認して用意してください。`sram.dat` は未配置でも起動でき、正常終了時に BIOS ディレクトリへ保存します。RAM は12MB固定で、SRAM内のRAM容量情報もこれに合わせます。
+ROM はご自身で使用権限を確認して用意してください。`sram.dat` は未配置でも起動でき、正常終了時に BIOS ディレクトリへ保存します。RAM は既定で12MBで、`--ram` で1〜12MBにできます。SRAM内のRAM容量情報もこれに合わせます。
 
 PowerShell でこのフォルダへ移動して起動します。
 
@@ -78,12 +78,15 @@ Set-Location C:\work\goose_sharp_x68000
 | メニュー・キー | 操作 |
 |---|---|
 | File → Reset / F5 | 機械をリセットし、GUIでは実行を再開 |
+| File → Pause / Resume / Pause キー | 一時停止と再開（ARCL でウィンドウを開いているときも） |
+| File → Save Screenshot | 画面を作業ディレクトリの `x68k_フレーム番号.png` に保存 |
 | FD0 → Open / Eject | 起動側フロッピーを挿入・取り出し。挿入成功時はリセット |
 | FD1 → Open / Eject | 2台目のフロッピーを挿入・取り出し |
 | HDD → Open / Eject | SASI HDDを挿入・取り出し。挿入成功時はFDを両方取り出してリセット |
 | View → 1x / 2x Scale | ウィンドウの表示倍率 |
 | View → Initial Screen | 初期表示サイズ768×512 / 512×512の設定 |
 | Clock | CPUクロックを変更 |
+| CPU → 68000 / 68030 / 68040 | 機械を X68000（68000）、X68030（68030）、X68030 の機械に 68040 と FPU、から選ぶ。切り替えると電源を入れ直したのと同じで、リセットして再開する（[CPU メニュー](#cpu-メニューwindows)） |
 | Esc / Alt+F4 | GUIを終了 |
 
 画面の実際の解像度は、ゲスト側のCRTC設定により起動後も変化します。Initial Screen は初期表示の設定であり、ゲストの映像モードを固定する機能ではありません。
@@ -91,6 +94,18 @@ Set-Location C:\work\goose_sharp_x68000
 キーボード入力に加え、方向キーと `Z` / `X`、Space / Enter を1ポート目のジョイパッド入力に対応させています。
 
 マウスは、ウィンドウの中を中クリックするか、メニューの Mouse → Capture Mouse で捕まえると、X68000 のマウス（SCC）になります。捕まえている間はカーソルが消え、左右のボタンも機械に届きます。もう一度中クリックするか、ウィンドウからフォーカスが外れると放します。速さは Mouse メニューで Slow（1/4）、Normal（1/2、初期値）、Fast（1/1）から選べます。SCC はマウスだけで、RS-232C は未対応です。
+
+### CPU メニュー（Windows）
+
+CPU メニューで、`--cpu` と同じ3つの機械を選べます。BIOS フォルダに `iplrom30.dat`（128KB）と `rom30.dat` がなければ、68030 と 68040 はグレーで選べません。ARCL（`--mcp`）でウィンドウを開いているときは、3つともグレーです。
+
+切り替えると、電源を入れ直したのと同じに扱います。
+
+- 今の機械の SRAM を書き戻し、選んだ機械の IPL ROM と SRAM（X68000 は `sram.dat`、X68030 は `sram030.dat`）と ROM30 を読み込んで、リセットしてから再開します。実行中のプログラムは続きません。
+- クロックは `--cpu` と同じ既定に戻ります（X68000 は 10MHz、X68030 は 25MHz）。そのあと Clock メニューで変えられます。
+- フロッピーと HDD は入れたままです。ただし X68000 の SASI は 40MB までなので、それより大きい HDD のイメージは X68000 へ切り替えるときに取り出し、警告を出します。
+- `--ext-mem` を付けて起動したときは、X68030 にしている間だけ拡張RAMが付きます。
+- 選んだ CPU は INI の `cpu` に保存し、次に `--cpu` なしでウィンドウを開いたときはその機械で起動します。そのとき X68030 の ROM がなくなっていれば、X68000 で起動します。
 
 ## ステートの保存（State メニュー）
 
@@ -100,13 +115,13 @@ State メニューの Save Slot 1〜3 で、その時点の機械の状態を、
 
 通常GUIは、カレントディレクトリの `arcl_windows_x68k_goose.ini` を読み込みます。クロック・表示・ディスクをメニューで変更したときと、正常終了時に設定を保存します。
 
-保存するのは BIOSディレクトリ、FD0・FD1・HDDの選択、クロック、倍率、初期表示幅、先読みのフレーム数です。ディスクの取り出しも保存されます。ディスクが移動・削除されて読み込めない場合は、警告してその媒体なしで起動します。
+保存するのは BIOSディレクトリ、FD0・FD1・HDDの選択、クロック、倍率、初期表示幅、先読みのフレーム数、CPU メニューで選んだ機械です。ディスクの取り出しも保存されます。ディスクが移動・削除されて読み込めない場合は、警告してその媒体なしで起動します。
 
 通常GUIの優先順位は、**明示した起動引数 → 保存済みGUI設定 → 初期値**です。
 
 - ディスクを引数で指定すると、保存済み媒体をすべて無視し、そのディスクだけで起動します。
 - `--no-disk` は保存済み媒体をすべて無視して空の状態で起動します。
-- `--clock` / `--system-dir` / `--scale` / `--mode` / `--run-ahead` は、それぞれ保存済みの値より優先します。
+- `--clock` / `--system-dir` / `--scale` / `--mode` / `--run-ahead` / `--cpu` は、それぞれ保存済みの値より優先します。`--cpu` を付けて起動しても、INI の `cpu` は書き換えません。
 - 通常GUIで使った最終設定は、次回GUI起動用に保存されます。
 - **ARCL（`--mcp`）とヘッドレス（`--no-window`）はGUI設定を読み書きしません。** 起動引数とARCL操作が優先され、GUIで最後に使ったクロックやディスクに影響されません。
 
@@ -118,6 +133,8 @@ version=1
 clock_mhz=10
 scale=1
 screen_width=768
+run_ahead=0
+cpu=68000
 bios_dir=.\keropi
 fd0=
 fd1=
@@ -130,17 +147,91 @@ hdd=
 
 | 項目 | 実装・範囲 |
 |---|---|
-| CPU / RAM | Motorola 68000、RAM 12MB固定 |
-| クロック | 10 / 16 / 25 / 50 / 75 / 100 / 150 / 200 / 250 MHz |
+| CPU / RAM | Motorola 68000（`--cpu 68030` で X68030 の 68030、`--cpu 68040` で X68030 の機械に 68040 と FPU）、RAM 1〜12MB（既定12MB）。X68030 は `--ext-mem` で拡張RAM 16MB |
+| クロック | 10 / 16 / 25 / 33 / 50 / 66 / 75 / 100 / 150 / 200 / 250 MHz |
 | 映像 | TVRAM/GVRAM、CRTC、パレット、スプライト、BG、面の合成 |
 | 周辺機器 | MFP、FDC、DMAC、SASI、RTC（RP5C15）の実装 |
 | フロッピー | FD0・FD1、raw `.2HD` / `.xdf`、DIM、D88。rawイメージとして `.img` / `.bin` も選択可能 |
-| HDD | SASI、`.hdf` / `.hds`、最大40MiB。GUIのHDDメニューでは `.img` も選択可能 |
-| 音声 | YM2151 / ADPCMの合成、Win32 waveOut（Windows）/ SDL2（Linux）出力 |
-| 画面保存 | BMP出力 |
+| HDD | SASI、`.hdf` / `.hds`、最大40MiB。GUIのHDDメニューでは `.img` も選択可能。X68030 では内蔵SCSIのID 0、最大1GiB |
+| 音声 | YM2151 / ADPCMの合成、Mercury Unit（`--mercury` のとき）、Win32 waveOut（Windows）/ SDL2（Linux）出力 |
+| 画面保存 | BMP / PNG出力 |
 | 保存状態 | 同一プロセス内の通常スロット・名前付きsnapshot・rewind |
+| 拡張（arcl_windows_x68k 互換） | Sylvia（ネイティブスプライト、`$EB7000`）、Olivia（ネイティブ3D、`$EB5000`）、Mercury Unit（PCMとYMF288、`$ECC000`。`--mercury` のとき） |
 
 コマンドラインのディスク引数では `.hdf` / `.hds` をHDDとして、それ以外をフロッピーとして扱います。ディスクへのゲスト書き込みはメモリ上で保持し、元のイメージファイルへ書き戻しません。GUI設定が記憶するのは媒体の選択であり、次回起動時はファイルから読み直します。SRAM（`sram.dat`）を終了時に書き戻すのはGUI起動のときだけで、ARCL（`--mcp`）と `--no-window` では書き戻しません。
+
+## Sylvia と Olivia（ネイティブスプライトとネイティブ3D）
+
+arcl_windows_x68k の拡張機器を2つ同じ番地に載せています。仕様は arcl_windows_x68k の `Sylvia_Sprite_Engine_Spec.md` と `Olivia_Polygon_Engine_Spec.md` です。どちらもフレームの末に画面へ重ね、Olivia の3Dを先（奥）、Sylvia のスプライトをその上に描きます。状態はステートの保存・復元と先読みに含みます。
+
+### Sylvia（ネイティブスプライト）
+
+arcl_windows_x68k の `$EB7000`〜`$EB7FFF` にあるネイティブスプライトと同じものです。ゲームはRAMに置いたRGB565の絵をスロット（256個、1枚は最大512×512）に写し、位置・拡大率（8.8）・回転・反転・α・合成方法（通常・加算・減算・乗算）を付けて描画キューに積みます。キューはフレームの末にZ順で画面の最前面に重ねます。CONTROLの `$40`（PRESENT）を一度使うと、以後は確定したフレームを描き続けます。レジスタの配置と意味は [src/x68k_sylvia.goose](src/x68k_sylvia.goose) の先頭にまとめています。スロットの絵とキューはステートの保存・復元に含みます。
+
+arcl_windows_x68k のC実装と同じ手順を与え、画面を画素単位で比べて一致を確かめています（回転・拡縮・反転・半透明・合成、PRESENT、STATUSの読み出しを含む）。違いは1点だけです。ゲームがCONTROLに書いた `$20`（キューを描く）は、その時点のキューを覚えておき、フレームの末にまとめて描きます。そのため、同じフレームのうちにあとから絵を差し替えたり消したりすると、描かれる絵が変わります。arcl（px68k）は書いた時点で画面に描きますが、それが残るかどうかは走査線の描き直し次第です。
+
+### Olivia（ネイティブ3D、N3D）
+
+`$EB5000`〜`$EB5FFF` のポリゴンエンジンです。ゲームはRAMからモデル（頂点と面）を取り込み、16個の行列（Q16.16）・投影・光・霧を設定して、モデル、描画アイテムの列、画面座標のポリゴンと線を描画キューに積みます。キューはフレームの末に、24bitのZバッファ付きで描きます。点の変換（`$20`）はRAMに結果を書きます。L3の `x68k_n3d` で、最後に描いたフレームのポリゴン数・画素数、描画矩形、投影、光、霧、ビュー行列、読み込んだモデルを見られます。
+
+arcl_windows_x68k のC実装と同じ手順（モデル・行列・投影・光・霧・プリミティブ・描画アイテム・点の変換・PRESENT など）を260場面与え、画面とレジスタ・RAMの結果が一致することを確かめています。違いは次の3点です。
+
+- ゲームがCMDに書いた `$42`（描く）は、Sylvia と同じくフレームの末にまとめて描きます。そのため、POLY_COUNT と PIXEL_COUNT が変わるのもフレームの末です。
+- TIME_US（`$43` で読む時刻）は、フレームごとにそのフレームの実際の長さだけ進めます。arcl は表示モードごとの固定のフレームレートで進めます。
+- 範囲外の行列番号（16以上）で描いたり書き出したりすると、arcl は初期化していない行列を使います。こちらは0の行列を使います。
+
+## Mercury Unit
+
+`--mercury` を付けると、arcl_windows_x68k と同じ Mercury Unit を `$ECC000`〜`$ECDFFF` に付けます。arcl は常に付いていますが、こちらは既定では付けず、従来どおりその番地はバスエラーです。付けたときの中身は次のとおりです。
+
+- **PCM:** `$ECC080`（`$ECC000`）へ書いた16ビットの値を鳴らします。モノラルとステレオ、左右の消音、周波数（16〜48kHz）は `$ECC091` の設定か MU4 のコマンド（`$ECC090`）で決まり、44.1kHz に合わせて間引くか繰り返します。音量は arcl の既定（13）です。
+- **FM音源:** YMF288（FM 6音、SSG 3音）を `$ECC0C1`〜`$ECC0C7` に置きます。タイマの割り込みはレベル4で、ベクタは `$ECC0B1` に書いた値です。リズム音源は鳴らしません。arcl もリズムの音色ファイルを読めず、鳴りません。
+- **DMA:** ch2 の外部の要求（OCR の下位2ビットが2）に、arcl と同じくいつでも応じ、残りを一度に送ります。ch2 の CSR の bit0 は、arcl と同じく読むたびに変わります。
+- **保存:** 状態はステートの保存・復元と先読みに含みます。Mercury Unit の有無が違うステートは読み込みません。
+
+arcl のC実装（fmgen の YMF288 と `mercury.c`）に同じ書き込み、時間の進み、音の合成を3000場面与え、出す音（左右のサンプル）、レジスタの読み出し、割り込みとベクタが一致することを確かめています。違いは次の4点です。
+
+- キーオンのあとに SSG型エンベロープの形 8 を指定すると、arcl は表の外を読むことがあります（値は決まりません）。こちらは表の先頭を使います。
+- MU4 の EXPCL / EXREQ の時刻表は移していません。arcl でもその結果は外から読めないので、出る音と読める値は変わりません。
+- FM音源のタイマは、YM2151 と同じく走査線ごとに進めます。arcl はおよそ200サイクルごとなので、割り込みが最大1ライン（約64µs）遅れることがあります。
+- 機械のリセットで電源を入れ直した状態に戻します。arcl はプログラムの起動時に一度だけ初期化します。
+
+## X68030（`--cpu 68030`）
+
+`--cpu 68030` を付けると X68030 として起動します。CPU は 68030 の整数部と PMMU で、arcl_windows_x68k が X68030 に使う Musashi（MAME 版、68030 の設定）と1命令ずつ比べて合わせています（照合の道具は [tools/m30/](tools/m30/README.md)）。
+
+- **ROM:** IPL ROM は `iplrom30.dat`（なければ `iplrom.dat`）。`$FC0000`〜`$FDFFFF` には `rom30.dat`（先頭8KBは内蔵SCSIのROM）を置き、内蔵SCSIのROMが入っていなければ `scsiinrom.dat` を重ねます。どちらもなければ IPL ROM の写しを置きます。`$FA0000`〜`$FAFFFF` は `$FF0000` からの IPL ROM の写しです。arcl と同じく、読み込んだ IPL ROM の `$FFFFFF` に機種の `$DC` を、`$FF09F8` にメインRAMの大きさを書き込みます。SRAM は `sram030.dat` です。
+- **クロック:** `--cpu 68030` で起動したとき、クロックの指定がなければ 25MHz です（INI の `cpu` から X68030 で起動したときは、INI のクロック）。arcl の既定は10MHzなので、同じ条件で比べるときは `--clock 10` を付けます。
+- **拡張RAM:** `--ext-mem` で `$01000000` から16MB（TS-6BE16）を付けます。付けたときだけ番地を32ビットで見て、拡張RAMの外は24ビットに折り返します。
+- **バス:** arcl と同じく、バスエラーになるのはメインRAMの大きさを超えた `$C00000` 未満の番地だけです。TVRAM は CRTC R21 の bit4〜7 が立つまで閉じていて、読むと0、書いても捨てます。IPL のテキストの初期化の途中だけはアドレスエラーにします。`$E8E00B` は `$DC` を返します。
+- **内蔵SCSI:** `$E96020`〜`$E9603F` の SPC（MB89352）を arcl の `spc030.c` から移しています。HDD のイメージは SCSI ID 0 の 512 バイトセクタのディスクで、ほかの ID は選択が時間切れになります。割り込みはレベル1、ベクタ `$6C`、DMA は DMAC の ch1 です。`$E96000`〜`$E9601F` の SASI はありません。
+- **FDC:** arcl と同じく、リセットのあとはディスクがなくてもドライブがレディと答えます（OPM のレジスタ `$1B` の bit 6 で切り替わります）。
+- **FPU:** ありません。arcl と同じく、FPU（cpid 1）の命令は何もせずに飛ばします。
+- **保存:** 68030 と PMMU の状態、拡張RAMはステートの保存・復元と先読みに含みます。機械（68000 / X68030）や拡張RAMの有無が違うステートは読み込みません。
+- **デバッガ:** `arcl_registers` などは 68000 と同じ形で見せます（SSP は今使っている ISP か MSP）。逆アセンブラは 68000 のものです。
+
+arcl との違いは次のとおりです（`--cpu 68040` でも同じです）。
+
+- 奇数番地へのワードとロングの読み書きは、実機と同じくバイトに分けて行います。arcl は読み出しに0を返し、書き込みを捨てます。
+- ROM への書き込みは捨てます。arcl は ROM の中身を書き換えます。
+- MFP の割り込みのベクタの先がまだ使えないときに割り込みを遅らせる arcl の工夫は入れていません。
+- SCSI の書き込みは 512 バイト届くごとにイメージへ書きます。arcl は全部届いてからまとめて書くので、途中で打ち切られた書き込みだけは結果が違います。イメージの外への書き込みは書き込みエラーにします（arcl はイメージのファイルを伸ばします）。
+- SCSI の HDD は ID 0 の1台です。arcl は ID 0〜7 にイメージを置けます。
+
+### 68040（`--cpu 68040`）
+
+`--cpu 68040` は、arcl と同じく X68030 の機械の CPU を 68040 に替えたものです。ROM、機器、システムポート（`$E8E00B` は `$DC` のまま）、クロックの既定（25MHz）、`--ext-mem` は X68030 と同じです。CPU は arcl の Musashi（68040 の設定）と1命令ずつ比べて合わせています。
+
+- **整数部:** 命令は 68030 と同じ表で、68040 の MOVE16、CINV、CPUSH、PFLUSH を足し、PMOVE は F ライン例外になります。MOVEC は 68040 のレジスタ（TC、ITT0/1、DTT0/1、URP、SRP、MMUSR）を読み書きし、CAAR は不正命令です。サイクル数は Musashi の 68040 の表です。
+- **MMU:** Musashi と同じく、TC の bit 15 か ITT/DTT の有効ビットが立っていれば番地を変換します（4K/8K ページの3段の表、ATC なし）。表が引けないときは例外にせず番地をそのまま使います。
+- **例外:** バスエラーは Musashi と同じ 7 ワードのフレーム（68000 と同じ形）、アドレスエラーはフォーマット A です。
+- **FPU:** Musashi の FPU（68881/68882 の一部）を移しています。FMOVE（整数、単精度、倍精度、拡張、パック10進）、FINT、FINTRZ、FSQRT、FABS、FNEG、FGETEXP、FADD、FSUB、FMUL、FDIV、FSMUL、FSDIV（どちらも拡張精度のまま）、FREM、FCMP、FTST、FMOVECR、FMOVE/FMOVEM の制御レジスタ、FMOVEM（Musashi が扱うモードだけ）、FScc（Dn と (d16,An)）、FBcc、FSAVE と FRESTORE（IDLE のフレーム）です。それ以外の命令と実効アドレスは、Musashi と同じく F ライン例外になります。計算は Musashi の SoftFloat（拡張倍精度）を書き直したもので、精度は常に 80 ビットです。丸めの向きは FPCR を FMOVE で書いたときだけ変わり、FPSR は条件コードだけ変わります。パック10進数は Musashi と同じく倍精度（17桁）を通して変換します。
+- **保存:** FPU と 68040 の MMU のレジスタもステートに含みます（ステートの版は16）。68030 と 68040 のステートは互いに読み込みません。
+
+68040 で arcl と違う点:
+
+- Musashi の SoftFloat は、指数が0でなく整数ビットが0の数（unnormal）を FDIV や FSQRT に渡すと計算が終わらないことがあります。arcl もこちらも同じ計算なので、どちらも止まります。
+- パック10進数で、数字の欄に10〜15が入っているとき、および k が負で指数が大きいときは、arcl では値が決まりません（C の文字列の外を読みます）。こちらは文字列の外を0として読みます。
 
 ## ARCL MCP
 
@@ -173,10 +264,44 @@ stdio対応のMCPクライアントから、次のように起動します。初
 | 入力・画面（L0） | `arcl_key`、`arcl_type`、`arcl_joypad`、`arcl_mouse`、`arcl_clear_input`、`arcl_input_state`、`arcl_input_macro`、`arcl_screenshot` |
 | コンソール（L1） | `arcl_console_read`、`arcl_command`、`arcl_mount` |
 | デバッグ（L2） | `arcl_registers`、`arcl_read_mem`、`arcl_write_mem`、`arcl_step`、`arcl_breakpoint`、`arcl_disasm`、`arcl_run_ahead` |
-| 機器観測（L3） | `arcl_video`、`arcl_irq`、`arcl_dma`、`arcl_vram`、`x68k_opm` |
+| 機器観測（L3） | `arcl_video`、`arcl_irq`、`arcl_dma`、`arcl_vram`、`x68k_opm`、`x68k_n3d` |
 | 保存 | `arcl_save_state`、`arcl_load_state`（`path` を付けるとファイルへ保存・ファイルから復元）、`arcl_snapshot` / `arcl_rewind`（L4） |
 
 ステートファイルは約 16 MB に、挿入中のFD/HDDイメージの大きさを足したサイズになります（40 MB のHDDなら約 56 MB）。メディアの内容も含むので、読み込みにはディスクイメージが要りません。書いたのと同じビルドでだけ読めます。壊れたファイルや別の版のファイルは理由を返して拒否し、機械の状態は変えません。
+
+### `arcl_screenshot`
+
+`arcl_windows_x68k` と同じ引数と応答です。
+
+| 引数 | 内容 |
+|---|---|
+| `x` `y` `w` `h` | 切り出す範囲。4つそろえて指定し、省くと画面全体 |
+| `scale` | 整数倍の拡大（1〜16）。最近傍だけなので色は作りません。拡大後は 480,000 画素まで |
+| `grid` | 元の画面の `grid` ドットごとにマゼンタの線を引く（`scale` 2 以上） |
+| `path` | ファイルに書く。`.png` で終わればPNG、それ以外はBMP |
+| `inline` | PNG を base64 で応答の `image_png_base64` に入れる。既定 `true` |
+
+応答は `source_width` / `source_height`（元の画面）、`x` `y` `w` `h` `scale`、`width` / `height`（出力の大きさ）、`path`、`image_png_base64` です。`path` を省くとファイルは書きません。`arcl_input_macro` の `screenshot` も同じ引数で、結果は手順ごとの `result` に入ります。
+
+### `arcl_run` と `arcl_breakpoint`
+
+`arcl_run` は `frames`（既定1）のほかに、`arcl_windows_x68k` と同じ `until_break`（L2）と `text_match`（L1）を受け付けます。`until_break: true` ならブレークポイントに当たったところで、`text_match` ならその文字列がコンソールに出たところで止まり、`stop_reason` が `breakpoint`（当たったものを `breakpoint` に）または `text_match`（その行を `matched_line` に）になります。`until_break` がなければブレークポイントでは止まりません（`arcl_resume` や GUI でも止まりません）。
+
+`arcl_breakpoint` は最大8個のブレークポイントとウォッチポイントを持ちます。
+
+| `action` | 内容 |
+|---|---|
+| `add` | `type`（`exec` / `read` / `write` / `access`）、`address`、`length`（既定1）。番号 `id` を返す |
+| `remove` | `bp_id` に `add` が返した番号 |
+| `clear` / `list` | すべて消す / 一覧 |
+
+`exec` は範囲の番地の命令を実行する前に、`read` / `write` / `access` はその範囲に CPU か DMA が触れた命令の後に止まります（命令の読み込みは数えません）。`arcl_windows_x68k` はフレーム単位でしか止まれませんが、こちらは命令単位で止まり、フレームの途中で止まったときは次の `arcl_run` がその続きから進めます。`action` を省くと、この版の元の形として `address`（省けば PC）に `exec` を足します。`arcl_run_ahead` の写しは `until_break` なしでもブレークポイントで止まります。表はステートの保存・復元では変わりません。
+
+### `arcl_mouse`・`arcl_input_state`・`arcl_audio_record`
+
+- `arcl_mouse` は `arcl_windows_x68k` と同じ形（`action` が `move` なら `dx` `dy`、`press` / `release` なら `button` に `left` か `right`）を受け付けます。`action` を省くと、この版の元の形（`dx` `dy` と、`left` / `right` に 0 か 1）です。`arcl_input_macro` の `mouse` も同じです。
+- `arcl_input_state` は押しているキーをすべて `arcl_key` の名前で返し、マウスのボタンとまだ届いていない動きも返します。`arcl_clear_input` はマウスのボタンも離し、届いていない動きを捨てます。
+- `arcl_audio_record` の `stop` は `seconds` と `rms` も返し、`inline: true` で WAV を base64 の `audio_wav_base64` に入れます（2 MB、約12秒まで。長いときは `inline_omitted` を返すので `path` を使ってください）。
 
 ### `arcl_key` で使えるキー名
 
@@ -211,7 +336,7 @@ stdio対応のMCPクライアントから、次のように起動します。初
 {"frames":240,"variants":[{"path":"stay.png"},{"buttons":["a"],"path":"fire.png"},{"keys":["space"],"path":"space.png"}]}
 ```
 
-写しを作るたびに、機械の状態（約 3 MB）と RAM（12 MB）、挿入中のディスクイメージが写されます（1 本あたり数 ms〜十数 ms）。
+写しを作るたびに、機械の状態（約 3 MB）と RAM（既定 12 MB）、挿入中のディスクイメージが写されます（1 本あたり数 ms〜十数 ms）。
 
 ### `arcl_disasm`
 
@@ -220,9 +345,9 @@ stdio対応のMCPクライアントから、次のように起動します。初
 | 引数 | 内容 |
 |---|---|
 | `address` | 開始番地。省略すると現在の PC |
-| `count` | 命令数（1〜64、既定 1） |
+| `count` | 命令数（1〜256、既定 8） |
 
-応答の `address` / `opcode` / `text` / `length` は先頭の命令、`instructions` は各命令の番地・バイト列・文字列の配列です。
+応答の `address` / `opcode` / `text` / `length` は先頭の命令、`instructions` は各命令の番地・バイト列・文字列・長さの配列です。
 
 ```json
 {"address":"0x00ff0010","opcode":"0x46fc","text":"MOVE #$2700,SR","length":4,
@@ -236,7 +361,7 @@ stdio対応のMCPクライアントから、次のように起動します。初
 
 正確な公開ツールと引数は接続先の `tools/list` で確認できます。通常保存は0〜9の10スロット、名前付きsnapshotは最大32件、rewindは8件です。これらはメモリ上の保存で、終了後のファイル再開には対応していません。
 
-成功した復元は一時停止し、古いホスト入力・再生待ち音声・派生画面を無効にします。保存済みMFPキューとジョイパッド値は機械状態として復元します。新しい画面が必要な場合は次のフレームを実行してください。PCブレーク等によるフレーム途中からの完全再開は保証しません。
+成功した復元は一時停止し、古いホスト入力・再生待ち音声・派生画面を無効にします。保存済みMFPキューとジョイパッド値は機械状態として復元します。新しい画面が必要な場合は次のフレームを実行してください。ステートはフレームの境目から続けるので、ブレークポイントでフレームの途中に止まっているときに保存したものは、復元するとそのフレームの頭から進みます。
 
 ## コマンドライン
 
@@ -258,7 +383,10 @@ arcl_windows_x68k_goose.exe [options] [disk-image]
 | `--frames N` | 通常実行をNフレームで終了。ARCLでは使用しない |
 | `--dump-frame PATH` | 通常実行のBMP保存先。拡張子は `.bmp` を推奨 |
 | `--dump-after-frames N` | 画面保存するフレーム。初期値1200 |
-| `--ram N` | 互換用に受理するが、RAMは12MB固定 |
+| `--ram N` | メインRAMのMB数（1〜12）。初期値12。`arcl_windows_x68k` の既定は2なので、同じ条件で比べるときは `--ram 2` |
+| `--mercury` | Mercury Unit（PCMとYMF288、`$ECC000`）を付ける。`arcl_windows_x68k` は常に付いているので、同じ条件で比べるときは付ける |
+| `--cpu 68000\|68030\|68040` | 機械。初期値68000。68030 は X68030、68040 は X68030 の機械に 68040 と FPU（[X68030](#x68030--cpu-68030) を参照） |
+| `--ext-mem` | X68030（68030・68040）の拡張RAM（`$01000000` から16MB）を付ける |
 | `--help` / `-h` | ヘルプを表示して終了 |
 
 ヘッドレスで一定フレームを実行し、画面を保存する例です。ARCL以外で `--no-window` を使う場合は、`--frames` または `--dump-frame` が必要です。
@@ -308,11 +436,13 @@ Linux のウィンドウ（SDL2）にはメニューがありません。当面�
 |---|---|
 | F5 | リセット |
 | F11 | 表示倍率の1倍 / 2倍の切り替え |
+| Pause | 一時停止と再開 |
+| PrintScreen | 画面を作業ディレクトリの `x68k_フレーム番号.png` に保存 |
 | F12 / 中クリック | マウスの捕捉と解除 |
 | Esc / ウィンドウを閉じる | 終了 |
 | ウィンドウへディスクイメージをドロップ | FD0へ挿入してリセット（`.hdf` / `.hds` はHDD） |
 
-FD1、クロック、初期画面、先読み、ステートのスロット、マウスの速さは、Linux のウィンドウからは変えられません。起動引数（`--clock`、`--mode`、`--run-ahead` など）か INI で指定してください。キーは日本語配列のキーの位置で X68000 のキーに対応させています。
+FD1、クロック、CPU、初期画面、先読み、ステートのスロット、マウスの速さは、Linux のウィンドウからは変えられません。起動引数（`--clock`、`--cpu`、`--mode`、`--run-ahead` など）か INI（CPU は `cpu=68030` など）で指定してください。キーは日本語配列のキーの位置で X68000 のキーに対応させています。
 
 ウィンドウを開かない（ARCL と `--no-window` だけの）ビルドなら SDL2 は不要です。`src/main.build` の `c_libs_linux = ["SDL2"];` の行を `c_defines_linux = ["X68K_NO_SDL"];` に替えてビルドします。単体テストはこの形でビルドされるので、SDL2 なしで動きます。
 
@@ -327,6 +457,8 @@ goose build src/test_core.goose -o ./test_core
 |---|---|
 | [src/main.goose](src/main.goose) / [src/launch_args.goose](src/launch_args.goose) | 起動・GUI/ARCLのイベントループ / 起動引数の解釈 |
 | `src/m68k_*` | CPU命令・MMU |
+| `src/m30_*` | 68030・68040の整数部とMMU、X68030のバス（[tools/m30/](tools/m30/README.md) で Musashi と照合） |
+| `src/m40_*` | 68040のFPU、拡張倍精度の計算（SoftFloat）、パック10進数の変換 |
 | `src/x68k_mfp/fdc/dmac/sasi/rtc.goose` | 周辺機器 |
 | [src/x68k_dma_bus.goose](src/x68k_dma_bus.goose) | DMACのch1〜3の転送（MMUの読み書きを通る。ch0のFDC転送はMMUの側） |
 | [src/x68k_adpcm.goose](src/x68k_adpcm.goose) / [src/x68k_opm.goose](src/x68k_opm.goose) | ADPCM（MSM6258） / FM音源（YM2151。fmgenを書き直したもの） |
@@ -335,6 +467,9 @@ goose build src/test_core.goose -o ./test_core
 | [src/x68k_emu.goose](src/x68k_emu.goose) | フレーム進行と共通リセット |
 | [src/x68k_state.goose](src/x68k_state.goose) | 通常保存・snapshot・rewindの共通保存（RAM・ディスクイメージの写しを含む） |
 | [src/x68k_session.goose](src/x68k_session.goose) / [src/x68k_input.goose](src/x68k_input.goose) | フロントエンド共通の実行制御と入力 |
+| [src/x68k_break.goose](src/x68k_break.goose) | ブレークポイントとウォッチポイントの表 |
+| [src/x68k_sylvia.goose](src/x68k_sylvia.goose) / [src/x68k_olivia.goose](src/x68k_olivia.goose) | Sylvia（ネイティブスプライト、`$EB7000`） / Olivia（ネイティブ3D、`$EB5000`） |
+| [src/x68k_mercury.goose](src/x68k_mercury.goose) / [src/x68k_ymf288.goose](src/x68k_ymf288.goose) | Mercury Unit（PCMとMU4、`$ECC000`） / その FM音源（YMF288。fmgenを書き直したもの） |
 | [src/mcp_server.goose](src/mcp_server.goose) / [src/mcp_args.goose](src/mcp_args.goose) | JSON-RPCの解析・公開ツール・応答 / 引数の取り出し |
 | [src/x68k_config.goose](src/x68k_config.goose) | GUI用INI。機械の保存状態とは独立 |
 | [src/x68k_ahead.goose](src/x68k_ahead.goose) | 先読み（別スレッドの写し / ウィンドウに見せる先の画面） |
@@ -345,14 +480,14 @@ goose build src/test_core.goose -o ./test_core
 
 **この公開用構成には `test_*.goose`、対応するテスト用 `.build`、`tools/architecture/`、開発用 `ARCHITECTURE_*.md` は含まれていません。** 記載した検証は元の開発ツリーで実施した結果で、このフォルダだけで同じ自動テストを再実行できるという意味ではありません。
 
-BIOSもディスクイメージも使わないコアの単体テストとして [src/test_core.goose](src/test_core.goose) を同梱しています。CPUのフラグ計算と命令実行、例外、キー入力の対応表、FDCのコマンド表、DMACのレジスタ、RTCの暦計算、逆アセンブラの出力、GUI設定の解析と書き出し、先読みの間のディスク書き込みの取り消しを確認します。
+BIOSもディスクイメージも使わないコアの単体テストとして [src/test_core.goose](src/test_core.goose) を同梱しています。CPUのフラグ計算と命令実行、例外、キー入力の対応表、FDCのコマンド表、DMACのレジスタ、RTCの暦計算、逆アセンブラの出力、GUI設定の解析と書き出し、先読みの間のディスク書き込みの取り消し、ブレークポイント、Sylvia・Oliviaの描画とステートの往復、Mercury Unit のPCM・DMA・割り込み、X68030 のバスと内蔵SCSI、68040 の FPU を確認します。
 
 ```powershell
 goose build .\src\test_core.goose -o .\test_core.exe
 .\test_core.exe
 ```
 
-すべて通ると `471 / 471 checks passed` と表示し、失敗があれば内容を出して終了コード1で終わります。`--debug` を付けてビルドすると、桁あふれと範囲の検査も有効になります。
+すべて通ると `567 / 567 checks passed` と表示し、失敗があれば内容を出して終了コード1で終わります。`--debug` を付けてビルドすると、桁あふれと範囲の検査も有効になります。
 
 ## 困ったとき・既知の制限
 
@@ -360,7 +495,7 @@ goose build .\src\test_core.goose -o .\test_core.exe
 - 意図しないディスクでGUIが起動する場合は、`--no-disk` で起動するか、終了後にINIを退避してください。ARCLではINIは読みません。
 - 音声デバイスが使用できない場合は警告して無音で実行します。
 - パスはUTF-8で扱うので日本語を含んでいても開けますが、長さにはWin32の `MAX_PATH`（260文字）の制約があります（Linuxでも同じ上限です）。
-- `arcl_screenshot` は、パスが `.png` で終わっていればPNG、それ以外はBMPで書きます。拡大・切り出し・インライン返却は未対応です。
+- `arcl_screenshot` の `path` は、`.png` で終わっていればPNG、それ以外はBMPで書きます（`arcl_windows_x68k` は常にPNG）。
 - `arcl_console_read` が読めるのは半角文字だけで、漢字やかなは `?` になります。
 - 単一の登録中機械を前提としています。複数インスタンスのコア共有、RS-232C、すべてのVRAMモード・ソフトの完全互換は未対応または未保証です。
 - CPUのトレース（SRのTビット）は、1命令ごとにトレース例外へ入ります。TRAPなど命令自身が例外に入った場合は、実機と違ってトレース例外を重ねません。
@@ -369,6 +504,6 @@ goose build .\src\test_core.goose -o .\test_core.exe
 
 ## 由来・権利情報
 
-移植元と音源コードの由来は [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)、同梱のFMGEN説明・条件の原文は [src/sound/fmgen-readme.txt](src/sound/fmgen-readme.txt) を参照してください。`src/x68k_opm.goose` はFMGENのOPMをGooseに書き直したもので、FMGENの条件が及びます。Gooseコンパイラ自体のライセンスと、エミュレータに含まれる移植元・第三者コードの条件は区別してください。
+移植元と音源コードの由来は [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)、同梱のFMGEN説明・条件の原文は [src/sound/fmgen-readme.txt](src/sound/fmgen-readme.txt) を参照してください。`src/x68k_opm.goose` はFMGENのOPMを、`src/x68k_ymf288.goose` はFMGENのOPNAとPSGをGooseに書き直したもので、FMGENの条件が及びます。Gooseコンパイラ自体のライセンスと、エミュレータに含まれる移植元・第三者コードの条件は区別してください。
 
 BIOS・CG-ROM・OS・ゲーム・ディスクイメージの権利は各権利者に帰属します。ソースコードの配布物にはこれらの実データや個人のSRAM・設定を含めません。

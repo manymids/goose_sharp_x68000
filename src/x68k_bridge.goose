@@ -59,6 +59,14 @@ extern fn c_gui_take_media_request(path: u8&, cap: i32, path_len: i32&) -> i32;
 extern fn c_mem_set_ram_mb(mb: i32) -> i32;
 extern fn x68k_mem_destroy();
 extern fn c_sram_set_persist(enabled: i32);
+// X68030: IPL ROM は iplrom30.dat を先に探し、SRAM は sram030.dat を読み書きする。x68k_mem_init より前に呼ぶ。
+extern fn c_set_machine030(on: i32);
+// 動いている間に機械を替える (CPU メニュー): 今の SRAM を書き戻し、もう一方の IPL ROM と SRAM を読む。
+extern fn c_mem_switch_machine(on030: i32) -> i32;
+// CPU メニュー (0 は 68000、1 は 68030、2 は 68040)。今の CPU、X68030 の ROM があるか、今切り替えられるか。
+extern fn c_set_cpu_choice(choice: i32, rom30_ok: i32, switchable: i32);
+// メニューで選ばれた CPU。なければ -1。
+extern fn c_take_cpu_request() -> i32;
 
 
 

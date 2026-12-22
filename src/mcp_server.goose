@@ -2,6 +2,7 @@
 
 import std;
 import json;
+import base64;
 import .mcp_args;
 import .x68k_ahead;
 import .x68k_output;
@@ -17,6 +18,9 @@ import .x68k_mfp;
 import .x68k_state;
 import .x68k_input;
 import .x68k_session;
+import .x68k_break;
+import .x68k_olivia;
+import os;
 namespace mcp;
 
 var ::g_console_cols: i32 = 0;
@@ -143,6 +147,14 @@ fn write_object(id: const u8[:], obj: const u8[:]) {
     c_io_write_line(resp[0], resp.len as i32);
 }
 
+// value / 10^decimals を小数で書く (value は 0 以上)。
+fn append_fixed(out: u8[>..]&, value: i64, decimals: i32) {
+    var div: i64 = 1;
+    for _ in decimals { div *= 10; }
+    format(out, value / div, ".");
+    format_uint(out, (value % div) as u64, 10, decimals, '0');
+}
+
 fn append_machine(out: u8[>..]&, emu: X68kEmulator&, frames_used: i32, with_frames: bool, comma: bool) {
     let state = if emu.is_paused { "paused" } else { "running" };
     if comma { out.append(","); }
@@ -187,7 +199,7 @@ fn tool_layer(name: const u8[:]) -> i32 {
     if name == "arcl_screenshot" || name == "arcl_joypad" || name == "arcl_mouse" || name == "arcl_key" || name == "arcl_clear_input" || name == "arcl_input_state" || name == "arcl_type" || name == "arcl_input_macro" || name == "arcl_audio_record" { return MCP_LAYER_L0; }
     if name == "arcl_console_read" || name == "arcl_mount" || name == "arcl_command" || name == "arcl_host_dir" { return MCP_LAYER_L1; }
     if name == "arcl_registers" || name == "arcl_run_ahead" || name == "arcl_read_mem" || name == "arcl_write_mem" || name == "arcl_write_registers" || name == "arcl_step" || name == "arcl_disasm" || name == "arcl_breakpoint" || name == "arcl_stack" { return MCP_LAYER_L2; }
-    if name == "arcl_video" || name == "arcl_palette" || name == "arcl_sprites" || name == "arcl_dma" || name == "arcl_irq" || name == "arcl_vram" || name == "x68k_opm" { return MCP_LAYER_L3; }
+    if name == "arcl_video" || name == "arcl_palette" || name == "arcl_sprites" || name == "arcl_dma" || name == "arcl_irq" || name == "arcl_vram" || name == "x68k_opm" || name == "x68k_n3d" { return MCP_LAYER_L3; }
     if name == "arcl_snapshot" || name == "arcl_rewind" || name == "arcl_speed" { return MCP_LAYER_L4; }
     return 0;
 }
@@ -381,6 +393,20 @@ fn command_line(emu: X68kEmulator&, out: u8[>..]&) {
     }
 }
 
+// 見えているコンソールに needle があれば、それを含む行を out に入れて true。
+fn console_find(emu: X68kEmulator&, needle: const u8[:], out: u8[>..]&) -> bool {
+    var text: u8[>..] = [];
+    console_decode(emu, text);
+    let at = find(text[..], needle);
+    if at < 0 { return false; }
+    var start = at;
+    while start > 0 && text[start - 1] != 10 { start -= 1; }
+    var end = at;
+    while end < text.len && text[end] != 10 { end += 1; }
+    out.append(text[start..end]);
+    return true;
+}
+
 fn control_call(emu: X68kEmulator&, tool_name: const u8[:], args: const u8[:], id_buf: const u8[:]) -> bool {
     if tool_name == "arcl_run" {
         let frames = extract_json_int(args, "frames", 1);
@@ -388,12 +414,46 @@ fn control_call(emu: X68kEmulator&, tool_name: const u8[:], args: const u8[:], i
             write_text(id_buf, "frames must be between 1 and 36000", true);
             return true;
         }
-        let used = session::run(emu, frames);
-        let reason = if emu.hit_break { "breakpoint" } else { "frames" };
+        let until_break = extract_json_bool(args, "until_break", false);
+        if until_break && !layer_allows("arcl_breakpoint") {
+            write_text(id_buf, "until_break needs the L2 layer (--mcp-layers)", true);
+            return true;
+        }
+        var needle: u8[>..] = [];
+        let have_match = extract_json_str(args, "text_match", needle) && needle.len > 0;
+        if have_match && !layer_allows("arcl_console_read") {
+            write_text(id_buf, "text_match needs the L1 layer (--mcp-layers)", true);
+            return true;
+        }
+        var used: i32 = 0;
+        var matched: u8[>..] = [];
+        var reason = "frames";
+        if have_match {
+            // 1 フレームごとにコンソールを読み、文字列が出たところで止める
+            g_break_hit = BreakHit {};
+            while used < frames {
+                used += session::run(emu, 1, until_break);
+                if emu.hit_break { reason = "breakpoint"; break; }
+                if console_find(emu, needle[..], matched) { reason = "text_match"; break; }
+            }
+        } else {
+            used = session::run(emu, frames, until_break);
+            if emu.hit_break { reason = "breakpoint"; }
+        }
         var obj: u8[>..] = [];
-        obj.append("{\"stop_reason\":\"");
-        obj.append(reason);
-        obj.append("\"");
+        format(obj, "{\"stop_reason\":\"", reason, "\"");
+        if reason == "text_match" {
+            obj.append(",\"matched_line\":");
+            json_append_quoted(obj, matched);
+        } else if reason == "breakpoint" {
+            let h = g_break_hit;
+            var pc_s: u8[>..] = []; hex_u32(h.pc, pc_s);
+            var ad_s: u8[>..] = []; hex_u32(h.address, ad_s);
+            format(obj, ",\"breakpoint\":{\"id\":", h.id, ",\"type\":\"", brk::kind_name(h.kind), "\",\"pc\":\"", pc_s,
+                "\",\"address\":\"", ad_s, "\",\"value\":\"0x");
+            format_uint(obj, h.value, 16, 2, '0');
+            format(obj, "\",\"is_write\":", h.is_write, ",\"length\":", h.length, "}");
+        }
         append_machine(obj, emu, used, true, true);
         obj.append("}");
         write_object(id_buf, obj);
@@ -551,17 +611,21 @@ fn tool_input_state(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:]) 
     var obj: u8[>..] = [];
     obj.append("{\"keys\":[");
     var first = true;
-    append_named_key(emu, obj, "a", first);
-    append_named_key(emu, obj, "b", first);
-    append_named_key(emu, obj, "space", first);
-    append_named_key(emu, obj, "return", first);
-    append_named_key(emu, obj, "enter", first);
-    append_named_key(emu, obj, "shift", first);
-    append_named_key(emu, obj, "lshift", first);
-    append_named_key(emu, obj, "up", first);
-    append_named_key(emu, obj, "down", first);
-    append_named_key(emu, obj, "left", first);
-    append_named_key(emu, obj, "right", first);
+    // 押しているキーをすべて、arcl_key の名前で (同じキーに名前が 2 つあれば最初のもの)
+    let names: const u8[:][45] = ["space", "return", "tab", "backspace", "escape", "up", "down", "left", "right",
+        "shift", "ctrl", "opt1", "opt2", "home", "del", "rollup", "rolldown", "undo", "clr", "help", "kana", "romaji",
+        "code", "caps", "ins", "hiragana", "zenkaku", "break", "copy", "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8",
+        "f9", "f10", "xf1", "xf2", "xf3", "xf4", "xf5", "0"];
+    var letter: u8[1] = ['a'];
+    for i in 26 {
+        letter[0] = 'a' + (i as u8);
+        append_named_key(emu, obj, letter[..], first);
+    }
+    for i in 10 {
+        letter[0] = '0' + (i as u8);
+        append_named_key(emu, obj, letter[..], first);
+    }
+    for name in names[..44] { append_named_key(emu, obj, name, first); }
     obj.append("],\"joypad\":[");
     var jfirst = true;
     for port in 2 {
@@ -573,34 +637,83 @@ fn tool_input_state(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:]) 
         if (joy & 0x20) == 0 { if !jfirst { obj.append(","); } obj.append("{\"port\":"); format(obj, port, ",\"button\":\"a\"}"); jfirst = false; }
         if (joy & 0x40) == 0 { if !jfirst { obj.append(","); } obj.append("{\"port\":"); format(obj, port, ",\"button\":\"b\"}"); jfirst = false; }
     }
-    obj.append("],\"mouse\":{\"left\":false,\"right\":false,\"pending_dx\":0,\"pending_dy\":0}");
+    let scc .= emu.mmu.scc;
+    format(obj, "],\"mouse\":{\"left\":", (scc.buttons & 1) != 0, ",\"right\":", (scc.buttons & 2) != 0,
+        ",\"pending_dx\":", scc.move_x, ",\"pending_dy\":", scc.move_y, "}");
     append_machine(obj, emu, 0, false, true);
     obj.append("}");
     write_object(id_buf, obj);
 }
 
-// マウス (SCC) を dx, dy 動かし、left / right が 0 か 1 ならボタンをその状態にする (省けば今のまま)。
-// 動きはソフトが次にマウスを読んだときに届く。
-fn tool_mouse(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:]) {
+// マウス (SCC)。arcl_windows_x68k と同じ形 (action が move なら dx, dy、press / release なら button) と、
+// この版の元の形 (dx, dy と left / right を 0 か 1、省けば今のまま) の両方を受け付ける。
+// 動きはソフトが次にマウスを読んだときに届く。obj には閉じ括弧を付けない。
+fn mouse_apply(emu: X68kEmulator&, args: const u8[:], obj: u8[>..]&, err: u8[>..]&) -> bool {
+    let scc .= emu.mmu.scc;
+    var act: u8[>..] = [];
+    if extract_json_str(args, "action", act) {
+        if act == "move" {
+            let dx = extract_json_int(args, "dx", 0);
+            let dy = extract_json_int(args, "dy", 0);
+            guard dx >= -4096 && dx <= 4096 && dy >= -4096 && dy <= 4096 else {
+                err.append("dx and dy must be between -4096 and 4096");
+                return false;
+            }
+            scc.move(dx, dy);
+            format(obj, "{\"action\":\"move\",\"dx\":", dx, ",\"dy\":", dy);
+            return true;
+        }
+        if act == "press" || act == "release" {
+            var btn: u8[>..] = [];
+            if !extract_json_str(args, "button", btn) {
+                err.append("missing required string field 'button' (left/right)");
+                return false;
+            }
+            let down = act == "press";
+            var l = (scc.buttons & 1) != 0;
+            var r = (scc.buttons & 2) != 0;
+            if btn == "left" { l = down; }
+            else if btn == "right" { r = down; }
+            else {
+                err.append("button must be left or right");
+                return false;
+            }
+            scc.set_buttons(l, r);
+            format(obj, "{\"action\":\"", act, "\",\"button\":\"", btn, "\"");
+            return true;
+        }
+        err.append("action must be move, press, or release");
+        return false;
+    }
     let dx = extract_json_int(args, "dx", 0);
     let dy = extract_json_int(args, "dy", 0);
     let left = extract_json_int(args, "left", -1);
     let right = extract_json_int(args, "right", -1);
     guard dx >= -4096 && dx <= 4096 && dy >= -4096 && dy <= 4096 else {
-        write_text(id_buf, "dx and dy must be between -4096 and 4096", true);
-        return;
+        err.append("dx and dy must be between -4096 and 4096");
+        return false;
     }
     guard left >= -1 && left <= 1 && right >= -1 && right <= 1 else {
-        write_text(id_buf, "left and right must be 0 or 1", true);
-        return;
+        err.append("left and right must be 0 or 1");
+        return false;
     }
-    let scc .= emu.mmu.scc;
     scc.move(dx, dy);
     let l = if left < 0 { (scc.buttons & 1) != 0 } else { left == 1 };
     let r = if right < 0 { (scc.buttons & 2) != 0 } else { right == 1 };
     scc.set_buttons(l, r);
+    format(obj, "{\"pending_dx\":", scc.move_x, ",\"pending_dy\":", scc.move_y, ",\"left\":", l, ",\"right\":", r);
+    return true;
+}
+
+fn tool_mouse(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:]) {
     var obj: u8[>..] = [];
-    format(obj, "{\"pending_dx\":", scc.move_x, ",\"pending_dy\":", scc.move_y, ",\"left\":", l, ",\"right\":", r, "}");
+    var err: u8[>..] = [];
+    if !mouse_apply(emu, args, obj, err) {
+        write_text(id_buf, err, true);
+        return;
+    }
+    append_machine(obj, emu, 0, false, true);
+    obj.append("}");
     write_object(id_buf, obj);
 }
 
@@ -713,13 +826,17 @@ fn tool_command(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:]) {
 }
 
 // マクロの 1 ステップを実行する。失敗したら理由を err に書いて false。
-fn macro_step(emu: X68kEmulator&, op: const u8[:], step: const u8[:], frames_used: i32&, err: u8[>..]&) -> bool {
+// res には、結果を返す手順 (screenshot、mouse) の結果のオブジェクトを入れる。
+fn macro_step(emu: X68kEmulator&, op: const u8[:], step: const u8[:], frames_used: i32&, err: u8[>..]&, res: u8[>..]&) -> bool {
     var step_ok = true;
     if op == "clear_input" {
         input::release_held_keys(emu);
     } else if op == "mouse" {
-        step_ok = false;
-        err.append("mouse is not available until SCC");
+        step_ok = mouse_apply(emu, step, res, err);
+        if step_ok {
+            append_machine(res, emu, 0, false, true);
+            res.append("}");
+        }
     } else if op == "key" {
         var key_name: u8[>..] = [];
         var act_buf: u8[>..] = [];
@@ -807,22 +924,10 @@ fn macro_step(emu: X68kEmulator&, op: const u8[:], step: const u8[:], frames_use
             }
         }
     } else if op == "screenshot" {
-        if !emu.ppu.frame_ready {
-            step_ok = false;
-            err.append("no frame available yet; call arcl_run first");
-        } else if json_has(step, "inline") {
-            step_ok = false;
-            err.append("inline PNG is not available in this build");
-        } else if extract_json_int(step, "scale", 1) != 1 || extract_json_int(step, "grid", 0) != 0 {
-            step_ok = false;
-            err.append("scaled or cropped PNG output is not available in this build");
-        } else {
-            var path_buf: u8[>..] = [];
-            if !extract_json_str(step, "path", path_buf) { path_buf.append("x68k_screenshot.bmp"); }
-            if !save_frame(emu, path_buf[..]) {
-                step_ok = false;
-                err.append("failed to write screenshot");
-            }
+        step_ok = screenshot_into(emu, step, res, err);
+        if step_ok {
+            append_machine(res, emu, 0, false, true);
+            res.append("}");
         }
     } else if op == "run" {
         let frames = extract_json_int(step, "frames", 1);
@@ -873,10 +978,13 @@ fn tool_input_macro(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:]) 
             write_text(id_buf, "each step needs a string 'op' field", true);
             return;
         }
-        let step_ok = macro_step(emu, op, step, frames_used, err);
+        var res: u8[>..] = [];
+        let step_ok = macro_step(emu, op, step, frames_used, err, res);
         if completed != 0 { results.append(","); }
         let ok_txt = if step_ok { "true" } else { "false" };
-        format(results, "{\"op\":\"", op, "\",\"ok\":", ok_txt, "}");
+        format(results, "{\"op\":\"", op, "\",\"ok\":", ok_txt);
+        if res.len > 0 { format(results, ",\"result\":", res); }
+        results.append("}");
         completed += 1;
         if !step_ok { break; }
     }
@@ -1175,7 +1283,7 @@ fn checkpoint_call(emu: X68kEmulator&, tool_name: const u8[:], args: const u8[:]
 fn tools_list(id_buf: const u8[:]) {
     var resp: u8[>..] = [];
     format(resp, "{\"jsonrpc\":\"2.0\",\"id\":", id_buf, ",\"result\":{\"tools\":[",
-        "{\"name\":\"arcl_run\",\"description\":\"Advance emulation by specified frames\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"frames\":{\"type\":\"integer\"}}}},",
+        "{\"name\":\"arcl_run\",\"description\":\"Advance by up to frames (default 1) and return paused. until_break (needs L2) stops as soon as an arcl_breakpoint entry fires: exec before the instruction at its address, read/write/access after the instruction (or DMA) that touched its range; mid-frame stops resume from the same point. text_match (needs L1) stops when that substring appears on the console. stop_reason is frames, breakpoint (with a breakpoint object) or text_match (with matched_line).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"frames\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":36000},\"until_break\":{\"type\":\"boolean\"},\"text_match\":{\"type\":\"string\"}}}},",
         "{\"name\":\"arcl_pause\",\"description\":\"Pause continuous emulation\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},",
         "{\"name\":\"arcl_resume\",\"description\":\"Resume continuous emulation\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},",
         "{\"name\":\"arcl_status\",\"description\":\"Read machine status\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},",
@@ -1183,15 +1291,15 @@ fn tools_list(id_buf: const u8[:]) {
         "{\"name\":\"arcl_save_state\",\"description\":\"Save emulator state in slot; with path, also write a state file\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"slot\":{\"type\":\"integer\"},\"path\":{\"type\":\"string\"}}}},",
         "{\"name\":\"arcl_load_state\",\"description\":\"Restore emulator state from slot; with path, also read it from a state file\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"slot\":{\"type\":\"integer\"},\"path\":{\"type\":\"string\"}}}}");
     if (g_mcp_layers & MCP_LAYER_L0) != 0 {
-        resp.append(",{\"name\":\"arcl_screenshot\",\"description\":\"Save the current frame to a file: PNG if the path ends in .png, otherwise BMP\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}}}}");
+        resp.append(",{\"name\":\"arcl_screenshot\",\"description\":\"Return the current frame as PNG (inline base64 image_png_base64, default on), optionally cropped to x/y/w/h, scaled by an integer factor (nearest neighbour), with magenta gridlines every grid source dots (needs scale>=2); path also writes a file (PNG if it ends in .png, otherwise BMP). Does not advance the machine.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"integer\",\"minimum\":0},\"y\":{\"type\":\"integer\",\"minimum\":0},\"w\":{\"type\":\"integer\",\"minimum\":1},\"h\":{\"type\":\"integer\",\"minimum\":1},\"scale\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":16},\"grid\":{\"type\":\"integer\",\"minimum\":0},\"path\":{\"type\":\"string\"},\"inline\":{\"type\":\"boolean\"}}}}");
         resp.append(",{\"name\":\"arcl_key\",\"description\":\"Press, release, or tap one keyboard key\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\"},\"action\":{\"type\":\"string\"}}}}");
         resp.append(",{\"name\":\"arcl_type\",\"description\":\"Type an ASCII string\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"},\"frames\":{\"type\":\"integer\"}},\"required\":[\"text\"]}}");
-        resp.append(",{\"name\":\"arcl_clear_input\",\"description\":\"Release held keys and joypad buttons\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}");
+        resp.append(",{\"name\":\"arcl_clear_input\",\"description\":\"Releases every held key, joypad button and mouse button, and drops any undelivered mouse motion. Does not advance the machine.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}");
         resp.append(",{\"name\":\"arcl_joypad\",\"description\":\"Set joypad button state\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"button\":{\"type\":\"string\"},\"action\":{\"type\":\"string\"},\"port\":{\"type\":\"integer\"}}}}");
-        resp.append(",{\"name\":\"arcl_mouse\",\"description\":\"Move the mouse by dx, dy (right and down are positive) and set the buttons (left/right 0 or 1; omit to keep)\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"dx\":{\"type\":\"integer\"},\"dy\":{\"type\":\"integer\"},\"left\":{\"type\":\"integer\"},\"right\":{\"type\":\"integer\"}}}}");
-        resp.append(",{\"name\":\"arcl_input_state\",\"description\":\"Report held keys and joypad buttons\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}");
+        resp.append(",{\"name\":\"arcl_mouse\",\"description\":\"action move adds dx, dy (right and down are positive); press/release holds or releases button left/right. Without action: move by dx, dy and set left/right to 0 or 1 (omit to keep)\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"move\",\"press\",\"release\"]},\"button\":{\"type\":\"string\",\"enum\":[\"left\",\"right\"]},\"dx\":{\"type\":\"integer\"},\"dy\":{\"type\":\"integer\"},\"left\":{\"type\":\"integer\"},\"right\":{\"type\":\"integer\"}}}}");
+        resp.append(",{\"name\":\"arcl_input_state\",\"description\":\"Reports every held key (by arcl_key name), held joypad button, and the mouse buttons and undelivered motion. Does not advance the machine.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}");
         resp.append(",{\"name\":\"arcl_input_macro\",\"description\":\"Run up to 16 input steps\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"steps\":{\"type\":\"array\"}},\"required\":[\"steps\"]}}");
-        resp.append(",{\"name\":\"arcl_audio_record\",\"description\":\"Start, stop, or query audio capture\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\"},\"path\":{\"type\":\"string\"}}}}");
+        resp.append(",{\"name\":\"arcl_audio_record\",\"description\":\"start begins capturing audio (44100 Hz stereo s16, capped at 60 s; samples beyond are dropped and reported as truncated); stop ends it and reports frames/seconds/peak/rms/silent, optionally writing a WAV to path and/or including it as base64 audio_wav_base64 (inline, default false, up to 2 MB); status reports without stopping. Does not advance the machine.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"start\",\"stop\",\"status\"]},\"path\":{\"type\":\"string\"},\"inline\":{\"type\":\"boolean\"}},\"required\":[\"action\"]}}");
     }
     if (g_mcp_layers & MCP_LAYER_L1) != 0 {
         resp.append(",{\"name\":\"arcl_console_read\",\"description\":\"Read visible console text from TVRAM\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}");
@@ -1203,8 +1311,8 @@ fn tools_list(id_buf: const u8[:]) {
         resp.append(",{\"name\":\"arcl_registers\",\"description\":\"Read Motorola 68000 CPU registers\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}");
         resp.append(",{\"name\":\"arcl_read_mem\",\"description\":\"Read memory bytes\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"address\":{\"type\":\"integer\"},\"length\":{\"type\":\"integer\"}}}}");
         resp.append(",{\"name\":\"arcl_step\",\"description\":\"Execute one instruction\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}");
-        resp.append(",{\"name\":\"arcl_disasm\",\"description\":\"Disassemble 68000 instructions from an address (default: PC)\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"address\":{\"type\":\"string\"},\"count\":{\"type\":\"integer\"}}}}");
-        resp.append(",{\"name\":\"arcl_breakpoint\",\"description\":\"Set or clear one execution breakpoint\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"address\":{\"type\":\"string\"},\"action\":{\"type\":\"string\"}}}}");
+        resp.append(",{\"name\":\"arcl_disasm\",\"description\":\"Disassemble count (default 8, max 256) 68000 instructions from address (integer or hex string; default PC). Each entry of instructions has address, bytes, text and length; the first is also given at the top level. Does not advance the machine.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"address\":{},\"count\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":256}}}}");
+        resp.append(",{\"name\":\"arcl_breakpoint\",\"description\":\"add/remove/clear/list up to 8 breakpoints and memory watchpoints. add takes type exec/read/write/access, address (integer or hex string) and length (default 1) and returns an id; remove takes that id as bp_id. They stop only arcl_run with until_break and arcl_run_ahead. Without action, adds an exec breakpoint at address (default PC).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"add\",\"remove\",\"clear\",\"list\"]},\"type\":{\"type\":\"string\",\"enum\":[\"exec\",\"read\",\"write\",\"access\"]},\"address\":{},\"length\":{\"type\":\"integer\",\"minimum\":1},\"bp_id\":{\"type\":\"integer\"}}}}");
         resp.append(",{\"name\":\"arcl_write_mem\",\"description\":\"Write hex bytes to memory\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"address\":{},\"data\":{\"type\":\"string\"}},\"required\":[\"address\",\"data\"]}}");
         resp.append(",{\"name\":\"arcl_write_registers\",\"description\":\"Set named CPU registers\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}");
         resp.append(",{\"name\":\"arcl_run_ahead\",\"description\":\"Run copies of the machine ahead on worker threads without changing it; variants run in parallel with different held keys or joypad buttons\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"frames\":{\"type\":\"integer\"},\"keys\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"buttons\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"path\":{\"type\":\"string\"},\"variants\":{\"type\":\"array\",\"items\":{\"type\":\"object\"}}},\"required\":[\"frames\"]}}");
@@ -1218,6 +1326,7 @@ fn tools_list(id_buf: const u8[:]) {
         resp.append(",{\"name\":\"arcl_irq\",\"description\":\"Read MFP and IOC interrupt state\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}");
         resp.append(",{\"name\":\"arcl_vram\",\"description\":\"Read GVRAM or TVRAM bytes\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"region\":{\"type\":\"string\"}}}}");
         resp.append(",{\"name\":\"x68k_opm\",\"description\":\"Read the OPM write shadow\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}");
+        resp.append(",{\"name\":\"x68k_n3d\",\"description\":\"X68000-specific L3 Observation. The native 3D extension (Olivia, MMIO 0xeb5000): last_frame gives polys_drawn and pixels_drawn for the frame last drawn, after near-plane clipping and backface culling, and overdraw_x100 = pixels_drawn / viewport area x100. Also reports the viewport and z-buffer, projection (center, focal Q8.8, near Q16.16), light, fog, the 3x4 Q16.16 view matrix and every loaded model slot. timing counts PRESENTs consumed by the rasterizer; host metrics reset on load. N3D is in the save state. Does not advance the machine.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}}");
     }
     if (g_mcp_layers & MCP_LAYER_L4) != 0 {
         resp.append(",{\"name\":\"arcl_snapshot\",\"description\":\"Named in-memory snapshots\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\"},\"snapshot_name\":{\"type\":\"string\"}}}}");
@@ -1228,75 +1337,108 @@ fn tools_list(id_buf: const u8[:]) {
     c_io_write_line(resp[0], resp.len as i32);
 }
 
-// 画面をファイルに書く。名前が .png で終わっていれば PNG、それ以外は BMP。
-// 本体が今表示している画面を書く
-fn save_frame(emu: X68kEmulator&, path: const u8[:]) -> bool {
-    return output::save_image(path, emu.ppu.fb[..], emu.ppu.screen_w, emu.ppu.screen_h);
-}
-
-fn tool_screenshot(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:]) {
+// スクリーンショットの本体。arcl_screenshot と arcl_input_macro の screenshot で共有する。
+// 切り出し (x/y/w/h)、整数倍の拡大 (scale、最近傍だけなので色は作らない)、grid の線 (マゼンタ、
+// 元の画面の grid ドットごと)。path を付けるとファイルに書き (.png なら PNG、それ以外は BMP)、
+// inline (既定 true) なら PNG を base64 で image_png_base64 に入れる。obj には閉じ括弧を付けない。
+fn screenshot_into(emu: X68kEmulator&, args: const u8[:], obj: u8[>..]&, err: u8[>..]&) -> bool {
     if !emu.ppu.frame_ready {
-        write_text(id_buf, "no frame available yet; call arcl_run first", true);
-        return;
+        err.append("no frame available yet; call arcl_run first");
+        return false;
     }
     let have_x = json_has(args, "x");
     let have_y = json_has(args, "y");
     let have_w = json_has(args, "w");
     let have_h = json_has(args, "h");
     if (have_x || have_y || have_w || have_h) && !(have_x && have_y && have_w && have_h) {
-        write_text(id_buf, "specify all of x,y,w,h together, or none for the full frame", true);
-        return;
+        err.append("specify all of x,y,w,h together, or none for the full frame");
+        return false;
     }
-    let sw = c_get_screen_width();
-    let sh = c_get_screen_height();
+    let sw = emu.ppu.screen_w;
+    let sh = emu.ppu.screen_h;
     var x = 0;
     var y = 0;
     var w = sw;
     var h = sh;
     if have_x {
-        x = extract_json_int(args, "x", 0);
-        y = extract_json_int(args, "y", 0);
+        x = extract_json_int(args, "x", -1);
+        y = extract_json_int(args, "y", -1);
         w = extract_json_int(args, "w", 0);
         h = extract_json_int(args, "h", 0);
     }
     if x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > sw || y + h > sh {
-        write_text(id_buf, "crop rectangle out of bounds of the current frame", true);
-        return;
+        err.append("crop rectangle out of bounds of the current frame");
+        return false;
     }
     let scale = extract_json_int(args, "scale", 1);
     if scale < 1 || scale > 16 {
-        write_text(id_buf, "scale must be between 1 and 16", true);
-        return;
+        err.append("scale must be between 1 and 16");
+        return false;
     }
-    let grid = extract_json_int(args, "grid", 0);
+    var grid = extract_json_int(args, "grid", 0);
     if grid > 0 && scale < 2 {
-        write_text(id_buf, "grid requires scale >= 2", true);
-        return;
+        err.append("grid requires scale >= 2");
+        return false;
     }
-    if (w * scale) * (h * scale) > 480000 {
-        write_text(id_buf, "scaled output too large; crop with x/y/w/h or reduce scale", true);
-        return;
+    if grid < 0 { grid = 0; }
+    let ow = w * scale;
+    let oh = h * scale;
+    let out_w: i64 = ow;
+    if out_w * oh > 480000 {
+        err.append("scaled output too large; crop with x/y/w/h or reduce scale");
+        return false;
     }
-    if json_has(args, "inline") {
-        write_text(id_buf, "inline PNG is not available in this build", true);
-        return;
-    }
-    if scale != 1 || grid != 0 || x != 0 || y != 0 || w != sw || h != sh {
-        write_text(id_buf, "scaled or cropped PNG output is not available in this build", true);
-        return;
-    }
+    let want_inline = extract_json_bool(args, "inline", true);
     var path_buf: u8[>..] = [];
-    if !extract_json_str(args, "path", path_buf) {
-        path_buf.append("x68k_screenshot.bmp");
+    let have_path = extract_json_str(args, "path", path_buf);
+
+    var px: u32[>..] = [];
+    for oy in 0..oh {
+        let src = (y + oy / scale) * sw + x;
+        for ox in 0..ow { px.push(emu.ppu.fb[src + ox / scale]); }
     }
-    if !save_frame(emu, path_buf[..]) {
-        write_text(id_buf, "failed to write screenshot", true);
+    if grid > 0 {
+        var gx = 0;
+        while gx <= w && gx * scale < ow {
+            for oy in 0..oh { px[oy * ow + gx * scale] = 0xFFFF00FF; }
+            gx += grid;
+        }
+        var gy = 0;
+        while gy <= h && gy * scale < oh {
+            for ox in 0..ow { px[gy * scale * ow + ox] = 0xFFFF00FF; }
+            gy += grid;
+        }
+    }
+    if have_path && !output::save_pixels(path_buf[..], px[..], ow, oh) {
+        err.append("failed to write screenshot to path");
+        return false;
+    }
+    format(obj, "{\"source_width\":", sw, ",\"source_height\":", sh, ",\"x\":", x, ",\"y\":", y, ",\"w\":", w, ",\"h\":", h,
+        ",\"scale\":", scale, ",\"width\":", ow, ",\"height\":", oh);
+    if have_path {
+        obj.append(",\"path\":");
+        json_append_quoted(obj, path_buf);
+    }
+    if want_inline {
+        var png: u8[>..] = [];
+        output::png_bytes(px[..], ow, oh, png);
+        obj.append(",\"image_png_base64\":\"");
+        base64::encode(obj, png[..]);
+        obj.push('"');
+    }
+    return true;
+}
+
+fn tool_screenshot(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:]) {
+    var obj: u8[>..] = [];
+    var err: u8[>..] = [];
+    if !screenshot_into(emu, args, obj, err) {
+        write_text(id_buf, err, true);
         return;
     }
-    var msg: u8[>..] = [];
-    msg.append("Screenshot saved to ");
-    msg.append(path_buf);
-    write_text(id_buf, msg, false);
+    append_machine(obj, emu, 0, false, true);
+    obj.append("}");
+    write_object(id_buf, obj);
 }
 
 fn tool_console_read(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:]) {
@@ -1404,7 +1546,9 @@ fn tool_audio_record(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:])
         let on = if st.active { "true" } else { "false" };
         let tr = if st.truncated { "true" } else { "false" };
         var obj: u8[>..] = [];
-        format(obj, "{\"action\":\"status\",\"active\":", on, ",\"frames\":", st.frames, ",\"truncated\":", tr);
+        format(obj, "{\"action\":\"status\",\"active\":", on, ",\"frames\":", st.frames, ",\"seconds\":");
+        append_fixed(obj, (st.frames * 1000 + 22050) / 44100, 3);
+        format(obj, ",\"truncated\":", tr);
         append_machine(obj, emu, 0, false, true);
         obj.append("}");
         write_object(id_buf, obj);
@@ -1421,7 +1565,27 @@ fn tool_audio_record(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:])
         let tr = if trunc { "true" } else { "false" };
         let sil = if silent { "true" } else { "false" };
         var obj: u8[>..] = [];
-        format(obj, "{\"action\":\"stop\",\"frames\":", frames, ",\"truncated\":", tr, ",\"peak\":", peak, ",\"silent\":", sil);
+        format(obj, "{\"action\":\"stop\",\"frames\":", frames, ",\"seconds\":");
+        append_fixed(obj, (frames * 1000 + 22050) / 44100, 3);
+        format(obj, ",\"truncated\":", tr, ",\"peak\":", peak, ",\"rms\":");
+        append_fixed(obj, (output::captured_rms() * 100.0 + 0.5) as! i64, 2);
+        format(obj, ",\"silent\":", sil);
+        if path_buf.len > 0 {
+            obj.append(",\"path\":");
+            json_append_quoted(obj, path_buf);
+        }
+        // inline の WAV は 2 MB (約 12 秒) まで。長い録音は path に書いて読むこと。
+        if extract_json_bool(args, "inline", false) && frames > 0 {
+            if frames * 4 + 44 <= 2097152 {
+                var wav: u8[>..] = [];
+                output::captured_wav(wav);
+                obj.append(",\"audio_wav_base64\":\"");
+                base64::encode(obj, wav[..]);
+                obj.push('"');
+            } else {
+                obj.append(",\"inline_omitted\":\"longer than 2 MB of WAV; pass path instead\"");
+            }
+        }
         append_machine(obj, emu, 0, false, true);
         obj.append("}");
         write_object(id_buf, obj);
@@ -1501,7 +1665,7 @@ fn tool_read_mem(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:]) {
     let hex_chars = "0123456789abcdef";
     var data_hex: u8[>..] = [];
     for i in read_len {
-        let b = emu.mmu.peek8(addr + (i as u32));
+        let b = emu.peek8(addr + (i as u32));
         data_hex.push(hex_chars[((b >> 4) & 0x0F) as i32]);
         data_hex.push(hex_chars[(b & 0x0F) as i32]);
     }
@@ -1512,16 +1676,16 @@ fn tool_read_mem(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:]) {
     write_text(id_buf, body, false);
 }
 
-// address から count 命令 (既定 1、最大 64) を逆アセンブルする。address を省くと現在の PC から。
+// address から count 命令 (既定 8、最大 256。arcl_windows_x68k と同じ) を逆アセンブルする。address を省くと現在の PC から。
 // 先頭の命令は address / opcode / text / length にも入れる。
 fn tool_disasm(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:]) {
     var addr = emu.cpu.pc & ADDR_MASK;
     if json_has(args, "address") {
         addr = extract_json_addr(args, "address", addr) & ADDR_MASK;
     }
-    let count = extract_json_int(args, "count", 1);
-    if count < 1 || count > 64 {
-        write_text(id_buf, "count must be between 1 and 64", true);
+    let count = extract_json_int(args, "count", 8);
+    if count < 1 || count > 256 {
+        write_text(id_buf, "count must be between 1 and 256", true);
         return;
     }
     var obj: u8[>..] = [];
@@ -1547,7 +1711,7 @@ fn tool_disasm(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:]) {
         for k in length { format_uint(list, emu.mmu.peek8(at + (k as u32)), 16, 2, '0'); }
         list.append("\",\"text\":");
         json_append_quoted(list, text);
-        list.push('}');
+        format(list, ",\"length\":", length, "}");
         at = (at + (length as u32)) & ADDR_MASK;
     }
     format(obj, ",\"instructions\":[", list, "]");
@@ -1556,22 +1720,73 @@ fn tool_disasm(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:]) {
     write_object(id_buf, obj);
 }
 
+// arcl_breakpoint: add (type exec/read/write/access、address、length) / remove (bp_id) / clear / list。
+// action を省くと、この版の元の形として、address (省けば PC) に実行のブレークポイントを足す。
 fn tool_breakpoint(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:]) {
     var action: u8[>..] = [];
-    extract_json_str(args, "action", action);
-    if action == "clear" {
-        emu.break_armed = false;
-        emu.hit_break = false;
-    } else {
-        let addr = extract_json_addr(args, "address", emu.cpu.pc & ADDR_MASK);
-        emu.break_pc = addr & ADDR_MASK;
-        emu.break_armed = true;
-        emu.hit_break = false;
-    }
-    var pc_str: u8[>..] = []; hex_u32(emu.break_pc, pc_str);
-    let armed = if emu.break_armed { "true" } else { "false" };
+    let have_action = extract_json_str(args, "action", action);
     var obj: u8[>..] = [];
-    format(obj, "{\"armed\":", armed, ",\"address\":\"", pc_str, "\"");
+    if !have_action || action == "add" || action == "set" {
+        var kind = BREAK_EXEC;
+        var type_s: u8[>..] = [];
+        if extract_json_str(args, "type", type_s) {
+            kind = brk::kind_of(type_s);
+            if kind < 0 {
+                write_text(id_buf, "'type' must be exec, read, write, or access", true);
+                return;
+            }
+        } else if have_action && action == "add" {
+            write_text(id_buf, "add requires string field 'type' (exec/read/write/access)", true);
+            return;
+        }
+        let present = json_has(args, "address");
+        if have_action && action == "add" && !present {
+            write_text(id_buf, "add requires field 'address' (integer or hex string)", true);
+            return;
+        }
+        let addr = extract_json_addr(args, "address", emu.cpu.pc) & ADDR_MASK;
+        let length = extract_json_int(args, "length", 1);
+        if length < 1 || length > 16777216 {
+            write_text(id_buf, "length must be between 1 and 16777216", true);
+            return;
+        }
+        let id = brk::add(kind, addr, length as u32);
+        if id < 0 {
+            write_text(id_buf, "breakpoint table is full (max 8 - remove or clear one first)", true);
+            return;
+        }
+        var ad_s: u8[>..] = []; hex_u32(addr, ad_s);
+        format(obj, "{\"action\":\"add\",\"id\":", id, ",\"type\":\"", brk::kind_name(kind), "\",\"address\":\"", ad_s,
+            "\",\"length\":", length);
+    } else if action == "remove" {
+        if !json_has(args, "bp_id") {
+            write_text(id_buf, "remove requires integer field 'bp_id'", true);
+            return;
+        }
+        let id = extract_json_int(args, "bp_id", 0);
+        if !brk::remove(id) {
+            write_text(id_buf, "no breakpoint with that id", true);
+            return;
+        }
+        format(obj, "{\"action\":\"remove\",\"id\":", id);
+    } else if action == "clear" {
+        brk::clear();
+        obj.append("{\"action\":\"clear\"");
+    } else if action == "list" {
+        obj.append("{\"action\":\"list\",\"breakpoints\":[");
+        var first = true;
+        for e in g_breaks {
+            if e.id == 0 { continue; }
+            if !first { obj.push(','); }
+            first = false;
+            var ad_s: u8[>..] = []; hex_u32(e.address, ad_s);
+            format(obj, "{\"id\":", e.id, ",\"type\":\"", brk::kind_name(e.kind), "\",\"address\":\"", ad_s, "\",\"length\":", e.length, "}");
+        }
+        obj.append("]");
+    } else {
+        write_text(id_buf, "action must be add, remove, clear, or list", true);
+        return;
+    }
     append_machine(obj, emu, 0, false, true);
     obj.append("}");
     write_object(id_buf, obj);
@@ -1607,7 +1822,7 @@ fn tool_write_mem(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:]) {
     for i: i32 in nbytes {
         let hi = hex_nibble(hexdata[i * 2]);
         let lo = hex_nibble(hexdata[i * 2 + 1]);
-        emu.mmu.write8(addr + (i as u32), ((hi << 4) | lo) as u8);
+        emu.poke8(addr + (i as u32), ((hi << 4) | lo) as u8);
     }
     var addr_hex: u8[>..] = [];
     hex_u32(addr, addr_hex);
@@ -2033,6 +2248,62 @@ fn tool_opm(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:]) {
     write_object(id_buf, obj);
 }
 
+// x68k_n3d: Olivia の状態 (arcl_windows_x68k の handle_n3d と同じ形)
+fn tool_n3d(emu: X68kEmulator&, id_buf: const u8[:]) {
+    let d .= g_n3d;
+    let pf .= g_n3d_perf;
+    var obj: u8[>..] = [];
+    // 1 秒以上更新がなければ、更新の速さは 0 と見なす
+    let now_us = (clock_ns() / 1000) as u64;
+    let update_fps = if pf.last_update_us != 0 && now_us - pf.last_update_us > 1000000 { 0.0 } else { pf.update_fps };
+    format(obj, "{\"timing\":{\"emulated_us\":", d.time_ns / 1000, ",\"submitted\":", d.submitted, ",\"displayed\":", d.displayed,
+        ",\"superseded\":", d.superseded);
+    let ms: f64[6] = [update_fps, pf.emulated_fps, pf.last_interval_ms, pf.max_interval_ms, pf.raster_ms, pf.max_raster_ms];
+    let names: const u8[:][6] = ["update_fps", "emulated_fps", "last_interval_ms", "max_interval_ms", "raster_ms", "max_raster_ms"];
+    for i in 6 {
+        format(obj, ",\"", names[i], "\":");
+        append_fixed(obj, (ms[i] * 1000.0 + 0.5) as! i64, 3);
+    }
+    let dbg: u32 = ((d.regs[0x60] as u32) << 8) | (d.regs[0x61]);
+    let polys: u32 = ((d.regs[0x44] as u32) << 24) | ((d.regs[0x45] as u32) << 16) | ((d.regs[0x46] as u32) << 8) | (d.regs[0x47]);
+    let pixels: u32 = ((d.regs[0x48] as u32) << 24) | ((d.regs[0x49] as u32) << 16) | ((d.regs[0x4A] as u32) << 8) | (d.regs[0x4B]);
+    let vp_w = d.vp_x1 - d.vp_x0;
+    let vp_h = d.vp_y1 - d.vp_y0;
+    let area: i64 = (vp_w as i64) * (vp_h);
+    format(obj, "},\"debug_flags\":", dbg, ",\"last_frame\":{\"polys_drawn\":", polys, ",\"pixels_drawn\":", pixels,
+        ",\"overdraw_x100\":", if area > 0 { (pixels as i64) * 100 / area } else { 0 },
+        ",\"items_presented\":", d.present_hdr.count, ",\"items_queued\":", d.queue_hdr.count,
+        ",\"uses_present\":", if d.uses_present { "true" } else { "false" },
+        ",\"cleared\":", if d.present_hdr.do_clear { "true" } else { "false" }, ",\"clear_color\":", d.present_hdr.clear_color, "}");
+    format(obj, ",\"viewport\":{\"x\":", d.vp_x0, ",\"y\":", d.vp_y0, ",\"w\":", vp_w, ",\"h\":", vp_h, ",\"z_buffer\":",
+        if d.z_enable { "true" } else { "false" }, "}");
+    format(obj, ",\"projection\":{\"center_x\":", d.proj_cx, ",\"center_y\":", d.proj_cy, ",\"focal_q8\":", d.proj_dist,
+        ",\"near_q16\":", d.proj_near, "}");
+    format(obj, ",\"light\":{\"x_q14\":", (d.light[0] * 16384.0) as! i32, ",\"y_q14\":", (d.light[1] * 16384.0) as! i32,
+        ",\"z_q14\":", (d.light[2] * 16384.0) as! i32, ",\"ambient\":", d.ambient, "}");
+    format(obj, ",\"fog\":{\"color\":", d.fog_color, ",\"near_q16\":", d.fog_near, ",\"far_q16\":", d.fog_far, ",\"enabled\":",
+        if d.fog_far > d.fog_near { "true" } else { "false" }, "}");
+    format(obj, ",\"view_slot\":", d.view_slot, ",\"view_matrix\":[");
+    for i in 12 {
+        if i != 0 { obj.append(","); }
+        format(obj, d.mats[d.view_slot].m[i]);
+    }
+    obj.append("],\"models\":[");
+    var first = true;
+    for i in N3D_MAX_MODELS {
+        let m .= d.models[i];
+        if !m.used { continue; }
+        if !first { obj.append(","); }
+        first = false;
+        format(obj, "{\"slot\":", i, ",\"verts\":", m.nverts, ",\"faces\":", m.nfaces, ",\"radius\":", m.radius, ",\"two_sided\":",
+            if (m.flags & 1) != 0 { "true" } else { "false" }, "}");
+    }
+    obj.append("]");
+    append_machine(obj, emu, 0, false, true);
+    obj.append("}");
+    write_object(id_buf, obj);
+}
+
 fn tool_palette(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:]) {
     var obj: u8[>..] = [];
     obj.append("{\"graphic\":");
@@ -2101,6 +2372,10 @@ fn inspect_call(emu: X68kEmulator&, tool_name: const u8[:], args: const u8[:], i
     }
     if tool_name == "x68k_opm" {
         tool_opm(emu, args, id_buf);
+        return true;
+    }
+    if tool_name == "x68k_n3d" {
+        tool_n3d(emu, id_buf);
         return true;
     }
     if tool_name == "arcl_palette" {

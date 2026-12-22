@@ -6,6 +6,7 @@
 
 import .x68k_bridge;
 import .x68k_ram;
+import .x68k_mercury;
 namespace dmac;
 
 struct X68kDMAChannel {
@@ -96,7 +97,8 @@ fn read(dmac: X68kDMAC&, addr: u32) -> u8 {
     let ch = ((addr >> 6) & 0x03) as i32;
     let c .= dmac.ch[ch];
     match addr & 0x3F {
-        0x00 => c.csr,
+        // Mercury Unit があるとき、ch2 の bit0 は読むたびに変わる (arcl の dmac.c と同じ)
+        0x00 => if ch == 2 { mcry::ch2_csr(c.csr) } else { c.csr },
         0x01 => c.cer,
         0x04 => c.dcr,
         0x05 => c.ocr,

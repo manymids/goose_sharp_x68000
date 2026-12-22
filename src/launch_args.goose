@@ -22,7 +22,12 @@ struct Options {
     mcp_mode: bool = false,
     no_window: bool = false,
     help: bool = false,
-    ram_ignored: bool = false, // --ram に 12 以外が指定された (RAM は 12 MB 固定)
+    ram_mb: i32 = 12,       // --ram。メイン RAM の MB (1-12)。arcl_windows_x68k の既定は 2
+    mercury: bool = false,  // --mercury。Mercury Unit を付ける。arcl_windows_x68k は常に付いている
+    machine030: bool = false, // --cpu 68030。X68030 (68030、IPLROM30、ROM30)
+    mpu040: bool = false,     // --cpu 68040。X68030 の機械に 68040 (FPU 付き) を載せる (arcl と同じ)
+    cpu_set: bool = false,    // --cpu を指定した (なければ GUI では INI の cpu を使う)
+    ext_mem: bool = false,    // --ext-mem。X68030 の拡張 RAM (TS-6BE16、16 MB)
     // 指定されたかどうか。指定のないものは、GUI では保存してある設定で補う。
     frames_set: bool = false,
     sys_set: bool = false,
@@ -50,7 +55,8 @@ fn number(text: const u8[:], lo: i64, hi: i64) -> i64, bool {
 // 値を取るオプションかどうか。
 fn takes_value(arg: const u8[:]) -> bool {
     return arg == "--mode" || arg == "--system-dir" || arg == "--clock" || arg == "--scale" || arg == "--frames"
-        || arg == "--dump-frame" || arg == "--dump-after-frames" || arg == "--mcp-layers" || arg == "--ram" || arg == "--run-ahead";
+        || arg == "--dump-frame" || arg == "--dump-after-frames" || arg == "--mcp-layers" || arg == "--ram" || arg == "--run-ahead"
+        || arg == "--cpu" || arg == "--machine";
 }
 
 // 値を取るオプション 1 つを opt に反映する。問題があればその説明を返す。
@@ -93,10 +99,16 @@ fn apply_value(opt: Options&, name: const u8[:], value: const u8[:]) -> const u8
         guard ok else { return "--run-ahead must be 0 to 4\n"; }
         opt.run_ahead = n as i32;
         opt.ahead_set = true;
+    } else if name == "--cpu" || name == "--machine" {
+        opt.cpu_set = true;
+        if value == "68000" || value == "000" || value == "x68000" || value == "X68000" { opt.machine030 = false; opt.mpu040 = false; }
+        else if value == "68030" || value == "030" || value == "x68030" || value == "X68030" { opt.machine030 = true; opt.mpu040 = false; }
+        else if value == "68040" || value == "040" || value == "x68040" || value == "X68040" { opt.machine030 = true; opt.mpu040 = true; }
+        else { return "--cpu must be 68000, 68030 or 68040\n"; }
     } else if name == "--ram" {
-        // 互換のために受け取る。RAM は 12 MB 固定。
-        let _, ok = number(value, 12, 12);
-        if !ok { opt.ram_ignored = true; }
+        let n, ok = number(value, 1, 12);
+        guard ok else { return "--ram must be 1 to 12\n"; }
+        opt.ram_mb = n as i32;
     }
     return "";
 }
@@ -121,6 +133,12 @@ fn parse(args: const u8[:][:], opt: Options&) -> const u8[:] {
             opt.mcp_mode = true;
         } else if !positional && arg == "--no-window" {
             opt.no_window = true;
+        } else if !positional && arg == "--mercury" {
+            opt.mercury = true;
+        } else if !positional && arg == "--ext-mem" {
+            opt.ext_mem = true;
+        } else if !positional && arg == "--no-ext-mem" {
+            opt.ext_mem = false;
         } else if !positional && (arg == "-768" || arg == "--768" || arg == "-512" || arg == "--512") {
             opt.screen_w = if arg == "-512" || arg == "--512" { 512 } else { 768 };
             opt.mode_set = true;
@@ -136,6 +154,7 @@ fn parse(args: const u8[:][:], opt: Options&) -> const u8[:] {
         }
     }
     if opt.help { return ""; }
+    if opt.ext_mem && !opt.machine030 { return "--ext-mem needs --cpu 68030 or 68040\n"; }
     if opt.no_window && !opt.mcp_mode && !opt.frames_set && opt.dump_path.len == 0 {
         return "--no-window requires --frames N or --dump-frame PATH\n";
     }

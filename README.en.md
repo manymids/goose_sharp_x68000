@@ -56,7 +56,7 @@ goose_sharp_x68000/
     sram.dat       Optional: 16,384 bytes (16 KiB)
 ```
 
-You are responsible for obtaining the ROM files and confirming you have the rights to use them. The emulator can start without `sram.dat`; it will be saved to the BIOS directory on normal exit. RAM is fixed at 12 MB, and the RAM-size field inside SRAM is set to match.
+You are responsible for obtaining the ROM files and confirming you have the rights to use them. The emulator can start without `sram.dat`; it will be saved to the BIOS directory on normal exit. RAM is 12 MB by default and can be set from 1 to 12 MB with `--ram`; the RAM-size field inside SRAM is set to match.
 
 Launch from PowerShell after moving into this folder.
 
@@ -79,12 +79,15 @@ You can also specify an alternate BIOS directory or a boot disk directly.
 | Menu / Key | Action |
 |---|---|
 | File → Reset / F5 | Resets the machine; in the GUI, execution resumes |
+| File → Pause / Resume / Pause key | Pause and resume (also with ARCL when the window is open) |
+| File → Save Screenshot | Saves the screen as `x68k_<frame>.png` in the working directory |
 | FD0 → Open / Eject | Insert/eject the boot floppy. A successful insert triggers a reset |
 | FD1 → Open / Eject | Insert/eject the second floppy |
 | HDD → Open / Eject | Insert/eject the SASI HDD. A successful insert ejects both floppies and triggers a reset |
 | View → 1x / 2x Scale | Window display scale |
 | View → Initial Screen | Initial display size setting, 768×512 / 512×512 |
 | Clock | Change the CPU clock |
+| CPU → 68000 / 68030 / 68040 | Pick the machine: X68000 (68000), X68030 (68030), or the X68030 with a 68040 and its FPU. Switching is like turning the power off and on: the machine resets and runs again (see [CPU menu](#cpu-menu-windows)) |
 | Esc / Alt+F4 | Quit the GUI |
 
 The actual on-screen resolution can change after boot depending on the guest's CRTC settings. Initial Screen only controls the initial display size; it does not lock the guest's video mode.
@@ -92,6 +95,18 @@ The actual on-screen resolution can change after boot depending on the guest's C
 In addition to keyboard input, the arrow keys plus `Z` / `X` and Space / Enter are mapped to port 1 joypad input.
 
 The mouse becomes the X68000 mouse (on the SCC) once captured: middle-click in the window, or choose Mouse > Capture Mouse. While captured the cursor is hidden and the left and right buttons reach the machine. Middle-click again, or move the focus away from the window, to release it. The Mouse menu sets the speed: Slow (1/4), Normal (1/2, the default) or Fast (1/1). The SCC handles the mouse only; RS-232C is not supported.
+
+### CPU menu (Windows)
+
+The CPU menu offers the same three machines as `--cpu`. Without `iplrom30.dat` (128 KB) and `rom30.dat` in the BIOS folder, 68030 and 68040 are grey and can't be picked. While ARCL (`--mcp`) has a window open, all three are grey.
+
+Switching is treated like turning the power off and on.
+
+- The current machine's SRAM is written back, the IPL ROM, SRAM (`sram.dat` for the X68000, `sram030.dat` for the X68030) and ROM30 of the picked machine are loaded, and the machine resets and runs again. A running program does not carry on.
+- The clock goes back to the `--cpu` default (10 MHz for the X68000, 25 MHz for the X68030). The Clock menu can change it afterwards.
+- Floppies and the HDD stay inserted. The X68000's SASI takes images up to 40 MB, so a larger HDD image is ejected, with a warning, when switching to the X68000.
+- If the emulator was started with `--ext-mem`, the expansion RAM is there only while the machine is an X68030.
+- The pick is saved as `cpu` in the INI file, and the next window launch without `--cpu` starts that machine. If the X68030 ROMs are gone by then, it starts the X68000.
 
 ## Save states (State menu)
 
@@ -101,13 +116,13 @@ The State menu's Save Slot 1-3 writes the machine state to `state1.x68s` .. `sta
 
 By default, the GUI reads `arcl_windows_x68k_goose.ini` from the current directory. Settings are saved when you change the clock, display, or disks from the menu, and on normal exit.
 
-The saved items are the BIOS directory, the FD0/FD1/HDD selections, the clock speed, the scale, the initial display width, and the run-ahead frame count. Ejecting a disk is also saved. If a disk has been moved or deleted and can no longer be loaded, the emulator warns and starts without that media.
+The saved items are the BIOS directory, the FD0/FD1/HDD selections, the clock speed, the scale, the initial display width, the run-ahead frame count, and the machine picked in the CPU menu. Ejecting a disk is also saved. If a disk has been moved or deleted and can no longer be loaded, the emulator warns and starts without that media.
 
 For the regular GUI, the priority order is **explicit launch arguments → saved GUI settings → defaults**.
 
 - Specifying a disk as an argument ignores all saved media and boots with only that disk.
 - `--no-disk` ignores all saved media and boots with nothing inserted.
-- `--clock` / `--system-dir` / `--scale` / `--mode` / `--run-ahead` each take priority over the corresponding saved value.
+- `--clock` / `--system-dir` / `--scale` / `--mode` / `--run-ahead` / `--cpu` each take priority over the corresponding saved value. Launching with `--cpu` does not change `cpu` in the INI file.
 - The settings last used in the regular GUI are saved for the next GUI launch.
 - **ARCL (`--mcp`) and headless mode (`--no-window`) neither read nor write GUI settings.** Launch arguments and ARCL operations take priority and are not affected by whatever clock or disk was last used in the GUI.
 
@@ -119,6 +134,8 @@ version=1
 clock_mhz=10
 scale=1
 screen_width=768
+run_ahead=0
+cpu=68000
 bios_dir=.\keropi
 fd0=
 fd1=
@@ -131,17 +148,91 @@ To reset to defaults, quit the application and move the INI file aside under a d
 
 | Item | Implementation / Scope |
 |---|---|
-| CPU / RAM | Motorola 68000, RAM fixed at 12 MB |
-| Clock | 10 / 16 / 25 / 50 / 75 / 100 / 150 / 200 / 250 MHz |
+| CPU / RAM | Motorola 68000 (the X68030's 68030 with `--cpu 68030`; the X68030 with a 68040 and its FPU with `--cpu 68040`), RAM 1 to 12 MB (default 12 MB). The X68030 takes 16 MB of expansion RAM with `--ext-mem` |
+| Clock | 10 / 16 / 25 / 33 / 50 / 66 / 75 / 100 / 150 / 200 / 250 MHz |
 | Video | TVRAM/GVRAM, CRTC, palette, sprites, BG, plane compositing |
 | Peripherals | MFP, FDC, DMAC, SASI, RTC (RP5C15) |
 | Floppy | FD0/FD1, raw `.2HD` / `.xdf`, DIM, D88. `.img` / `.bin` can also be selected as raw images |
-| HDD | SASI, `.hdf` / `.hds`, up to 40 MiB. `.img` can also be selected from the GUI's HDD menu |
-| Audio | YM2151 / ADPCM mixing, Win32 waveOut (Windows) / SDL2 (Linux) output |
-| Screenshots | BMP output |
+| HDD | SASI, `.hdf` / `.hds`, up to 40 MiB. `.img` can also be selected from the GUI's HDD menu. On the X68030, internal SCSI ID 0, up to 1 GiB |
+| Audio | YM2151 / ADPCM mixing, Mercury Unit (with `--mercury`), Win32 waveOut (Windows) / SDL2 (Linux) output |
+| Screenshots | BMP / PNG output |
 | Save states | In-process regular slots, named snapshots, and rewind |
+| Extensions (arcl_windows_x68k compatible) | Sylvia (native sprites, `$EB7000`), Olivia (native 3D, `$EB5000`), Mercury Unit (PCM and YMF288, `$ECC000`, with `--mercury`) |
 
 For disk arguments on the command line, `.hdf` / `.hds` are treated as an HDD, and everything else as a floppy. Writes the guest performs to a disk are kept in memory and are not written back to the original image file. GUI settings only remember the media selection; the file itself is re-read from disk the next time the emulator starts.
+
+## Sylvia and Olivia (native sprites and native 3D)
+
+Two of arcl_windows_x68k's extension devices sit at the same addresses here. They are specified in arcl_windows_x68k's `Sylvia_Sprite_Engine_Spec.md` and `Olivia_Polygon_Engine_Spec.md`. Both are drawn over the screen at the end of each frame, Olivia's 3D first (behind) and Sylvia's sprites on top. Their state is part of saved states and of run-ahead.
+
+### Sylvia (native sprites)
+
+This is the same device as arcl_windows_x68k's native sprites at `$EB7000`-`$EB7FFF`. A game copies RGB565 pictures from RAM into slots (256 of them, each up to 512x512) and queues them with a position, scale (8.8), rotation, flips, alpha and a blend mode (normal, add, subtract, multiply). At the end of each frame the queue is drawn in Z order over the whole screen. Once the game uses CONTROL `$40` (PRESENT), the last presented frame is drawn until the next one. The register layout is summarised at the top of [src/x68k_sylvia.goose](src/x68k_sylvia.goose). The slots and queues are part of a saved state.
+
+It was checked pixel by pixel against arcl_windows_x68k's C code given the same register writes (rotation, scaling, flips, alpha, blending, PRESENT and STATUS reads included). There is one difference. When the game itself writes `$20` (draw the queue) to CONTROL, the queue at that moment is kept and drawn at the end of the frame, so replacing or deleting a picture later in the same frame changes what is drawn. arcl (px68k) draws it at once, and whether it stays depends on which scan lines are redrawn afterwards.
+
+### Olivia (native 3D, N3D)
+
+This is the polygon engine at `$EB5000`-`$EB5FFF`. A game loads models (vertices and faces) from RAM, sets up 16 matrices (Q16.16), the projection, a light and fog, and queues models, lists of draw items, and screen-space polygons and lines. The queue is drawn at the end of the frame with a 24-bit Z buffer. Point transformation (`$20`) writes its results to RAM. The L3 tool `x68k_n3d` shows the polygon and pixel counts of the last frame drawn, the viewport, projection, light, fog, view matrix and loaded models.
+
+It was given the same command sequences as arcl_windows_x68k's C code in 260 scenarios (models, matrices, projection, light, fog, primitives, draw items, point transformation, PRESENT and more), and the screens, registers and RAM results match. There are three differences:
+
+- When the game itself writes `$42` (draw) to CMD, the frame is drawn at the end of the frame, as with Sylvia, so POLY_COUNT and PIXEL_COUNT also change at the end of the frame.
+- TIME_US (the time latched by `$43`) advances each frame by that frame's actual length. arcl advances it by a fixed frame rate per display mode.
+- Drawing with or storing an out-of-range matrix slot (16 or more) uses an uninitialised matrix in arcl. Here it uses a zero matrix.
+
+## Mercury Unit
+
+With `--mercury`, the same Mercury Unit as in arcl_windows_x68k sits at `$ECC000`-`$ECDFFF`. arcl always has it; here it is off by default, and those addresses give a bus error as before. With it on:
+
+- **PCM:** 16-bit values written to `$ECC080` (or `$ECC000`) are played. Mono or stereo, left/right mute and the rate (16-48 kHz) come from `$ECC091` or from the MU4 command (`$ECC090`), and the samples are dropped or repeated to fit 44.1 kHz. The volume is arcl's default (13).
+- **FM:** a YMF288 (6 FM and 3 SSG voices) at `$ECC0C1`-`$ECC0C7`. Its timer interrupt is level 4, with the vector written to `$ECC0B1`. The rhythm section is silent; arcl cannot load its rhythm samples either.
+- **DMA:** like arcl, channel 2 always answers an external request (OCR low bits 2) and sends the rest at once. Bit 0 of channel 2's CSR changes on every read, as in arcl.
+- **State:** it is part of saved states and of run-ahead. A state saved with a different Mercury Unit setting is refused.
+
+The same writes, elapsed time and mixing were fed to arcl's C code (fmgen's YMF288 and `mercury.c`) in 3,000 scenarios; the output samples (left and right), register reads, interrupts and vectors all match. The differences:
+
+- When SSG-type envelope shape 8 is set after the key-on, arcl can read past the start of its table (the value is undefined). Here the first table entry is used.
+- MU4's EXPCL / EXREQ timing table is not ported. Its effect cannot be read from outside in arcl either, so the sound and the readable values are the same.
+- The FM timers advance once per scanline, as the YM2151's do. arcl advances them about every 200 cycles, so an interrupt can come up to one line (about 64 µs) later.
+- A machine reset returns it to the power-on state. arcl initializes it once, when the program starts.
+
+## X68030 (`--cpu 68030`)
+
+With `--cpu 68030` the emulator starts as an X68030. The CPU is the 68030 integer unit and PMMU, matched instruction by instruction against the Musashi build (MAME version, 68030 mode) that arcl_windows_x68k uses for the X68030 (the comparison tools are in [tools/m30/](tools/m30/README.md)).
+
+- **ROMs:** the IPL ROM is `iplrom30.dat` (`iplrom.dat` if it is missing). `$FC0000`-`$FDFFFF` holds `rom30.dat` (its first 8 KB is the internal SCSI ROM); when that ROM is missing from it, `scsiinrom.dat` is laid over the start. With neither, the IPL ROM is mirrored there. `$FA0000`-`$FAFFFF` mirrors the IPL ROM from `$FF0000`. As in arcl, the machine type `$DC` is written at `$FFFFFF` of the loaded IPL ROM and the main RAM size at `$FF09F8`. The SRAM file is `sram030.dat`.
+- **Clock:** 25 MHz when launched with `--cpu 68030` and no `--clock` (when the X68030 comes from `cpu` in the INI file, the INI clock is used). arcl defaults to 10 MHz, so pass `--clock 10` to compare the two under the same conditions.
+- **Expansion RAM:** `--ext-mem` adds 16 MB at `$01000000` (TS-6BE16). Only then are addresses decoded with 32 bits; outside the expansion RAM they wrap to 24 bits.
+- **Bus:** as in arcl, only addresses below `$C00000` past the main RAM size give a bus error. TVRAM stays closed until bits 4-7 of CRTC R21 are set: reads give 0 and writes are dropped, except during the IPL's text setup, where the access is an address error. `$E8E00B` reads `$DC`.
+- **Internal SCSI:** the SPC (MB89352) at `$E96020`-`$E9603F` is ported from arcl's `spc030.c`. The HDD image is a disk with 512-byte sectors at SCSI ID 0; selecting any other ID times out. It interrupts at level 1 with vector `$6C` and uses DMAC channel 1. There is no SASI at `$E96000`-`$E9601F`.
+- **FDC:** as in arcl, after a reset the drives answer ready even with no disk (bit 6 of OPM register `$1B` switches this).
+- **FPU:** none. As in arcl, FPU (cpid 1) instructions are skipped without effect.
+- **State:** the 68030 and PMMU state and the expansion RAM are part of saved states and of run-ahead. A state saved on a different machine (68000 / X68030) or with a different expansion RAM setting is refused.
+- **Debugger:** `arcl_registers` and the other tools show the registers in the 68000's form (SSP is whichever of ISP and MSP is in use). The disassembler is the 68000 one.
+
+The differences from arcl (the same with `--cpu 68040`):
+
+- Word and long accesses at odd addresses are split into bytes, as on the real machine. arcl returns 0 for such reads and drops such writes.
+- Writes to ROM are dropped. arcl changes the ROM contents.
+- arcl delays an MFP interrupt when the handler its vector points to is not ready yet; that workaround is not ported.
+- SCSI writes go to the image every 512 bytes. arcl writes everything once the whole transfer has arrived, so only a write that is cut short ends differently. A write past the end of the image is a write error (arcl grows the image file).
+- The only SCSI HDD is ID 0. arcl can put images on IDs 0-7.
+
+### 68040 (`--cpu 68040`)
+
+As in arcl, `--cpu 68040` is the X68030 machine with its CPU replaced by a 68040. The ROMs, devices, system port (`$E8E00B` still reads `$DC`), default clock (25 MHz) and `--ext-mem` are those of the X68030. The CPU is matched instruction by instruction against arcl's Musashi in 68040 mode.
+
+- **Integer unit:** the instruction table is the 68030's, plus the 68040's MOVE16, CINV, CPUSH and PFLUSH; PMOVE takes the F-line exception. MOVEC reads and writes the 68040 registers (TC, ITT0/1, DTT0/1, URP, SRP, MMUSR), and CAAR is an illegal instruction. Cycle counts are Musashi's 68040 table.
+- **MMU:** as in Musashi, addresses are translated whenever bit 15 of TC or the enable bit of an ITT/DTT is set (three-level tables with 4K/8K pages, no ATC). A failed table walk is not an exception: the address is used as is.
+- **Exceptions:** a bus error stacks Musashi's 7-word frame (the 68000's shape); an address error stacks format A.
+- **FPU:** Musashi's FPU (a subset of the 68881/68882) is ported: FMOVE (integer, single, double, extended and packed decimal), FINT, FINTRZ, FSQRT, FABS, FNEG, FGETEXP, FADD, FSUB, FMUL, FDIV, FSMUL and FSDIV (both kept at extended precision), FREM, FCMP, FTST, FMOVECR, FMOVE/FMOVEM of the control registers, FMOVEM (only the modes Musashi handles), FScc (Dn and (d16,An)), FBcc, and FSAVE/FRESTORE (an IDLE frame). Other instructions and addressing modes take the F-line exception, as in Musashi. The arithmetic is a rewrite of Musashi's SoftFloat (extended precision), always at 80-bit precision. The rounding mode changes only when FPCR is written with FMOVE, and only the condition codes of FPSR change. Packed decimal goes through a double (17 digits), as in Musashi.
+- **State:** the FPU and the 68040 MMU registers are part of saved states (state version 16). A 68030 state and a 68040 state do not load into each other.
+
+Where the 68040 differs from arcl:
+
+- Musashi's SoftFloat may never finish FDIV or FSQRT of an unnormal (a nonzero exponent with the integer bit clear). arcl and this emulator run the same arithmetic, so both hang.
+- With a digit of 10-15 in a packed decimal, or with a negative k-factor and a large exponent, arcl's result is undefined (it reads past the end of a C string). This emulator reads past the end as 0.
 
 ## ARCL MCP
 
@@ -174,10 +265,44 @@ The layers exposed by default are L0 and L1. To use debugging, device observatio
 | Input / Display (L0) | `arcl_key`, `arcl_type`, `arcl_joypad`, `arcl_mouse`, `arcl_clear_input`, `arcl_input_state`, `arcl_input_macro`, `arcl_screenshot` |
 | Console (L1) | `arcl_console_read`, `arcl_command`, `arcl_mount` |
 | Debugging (L2) | `arcl_registers`, `arcl_read_mem`, `arcl_write_mem`, `arcl_step`, `arcl_breakpoint`, `arcl_disasm`, `arcl_run_ahead` |
-| Device observation (L3) | `arcl_video`, `arcl_irq`, `arcl_dma`, `arcl_vram`, `x68k_opm` |
+| Device observation (L3) | `arcl_video`, `arcl_irq`, `arcl_dma`, `arcl_vram`, `x68k_opm`, `x68k_n3d` |
 | Save state | `arcl_save_state`, `arcl_load_state` (with `path`, save to / restore from a file), `arcl_snapshot` / `arcl_rewind` (L4) |
 
 A state file is about 16 MB plus the size of the inserted FD/HDD images (about 56 MB with a 40 MB HDD). It contains the media, so loading one needs no disk image. It can be read only by the build that wrote it. A damaged file, or one from another version, is refused with a reason and leaves the machine untouched.
+
+### `arcl_screenshot`
+
+The arguments and the response are the same as in `arcl_windows_x68k`.
+
+| Argument | Meaning |
+|---|---|
+| `x` `y` `w` `h` | The area to crop. Give all four; leave them out for the whole screen |
+| `scale` | Integer magnification (1 to 16). Nearest neighbour only, so no colors are made up. Up to 480,000 pixels after scaling |
+| `grid` | Draws magenta lines every `grid` dots of the source screen (needs `scale` 2 or more) |
+| `path` | Writes a file: PNG if it ends in `.png`, otherwise BMP |
+| `inline` | Puts the PNG, base64-encoded, in the response's `image_png_base64`. Default `true` |
+
+The response has `source_width` / `source_height` (the source screen), `x` `y` `w` `h` `scale`, `width` / `height` (the output size), `path` and `image_png_base64`. Without `path`, no file is written. The `screenshot` step of `arcl_input_macro` takes the same arguments, and its result goes in that step's `result`.
+
+### `arcl_run` and `arcl_breakpoint`
+
+Besides `frames` (default 1), `arcl_run` takes `until_break` (L2) and `text_match` (L1), as in `arcl_windows_x68k`. With `until_break: true` it stops when a breakpoint fires, and with `text_match` when that text appears on the console; `stop_reason` is then `breakpoint` (with what fired in `breakpoint`) or `text_match` (with the line in `matched_line`). Without `until_break`, breakpoints don't stop anything (`arcl_resume` and the GUI don't stop either).
+
+`arcl_breakpoint` holds up to 8 breakpoints and watchpoints.
+
+| `action` | Meaning |
+|---|---|
+| `add` | `type` (`exec` / `read` / `write` / `access`), `address`, `length` (default 1). Returns an `id` |
+| `remove` | `bp_id` set to the id that `add` returned |
+| `clear` / `list` | Remove all / list them |
+
+`exec` stops before the instruction at an address in the range runs; `read` / `write` / `access` stop after the instruction during which the CPU or DMA touched the range (instruction fetches don't count). `arcl_windows_x68k` can only stop between frames; this version stops at the instruction, and when it stops mid-frame, the next `arcl_run` carries on from there. Without `action`, it adds an `exec` at `address` (default: the PC), this version's original form. Copies made by `arcl_run_ahead` stop at breakpoints even without `until_break`. Saving and restoring state leaves the table alone.
+
+### `arcl_mouse`, `arcl_input_state`, `arcl_audio_record`
+
+- `arcl_mouse` takes the `arcl_windows_x68k` form (`action` `move` with `dx` `dy`, or `press` / `release` with `button` `left` or `right`). Without `action` it takes this version's original form (`dx` `dy`, and `left` / `right` set to 0 or 1). The `mouse` step of `arcl_input_macro` is the same.
+- `arcl_input_state` returns every held key by its `arcl_key` name, and the mouse buttons and the motion not yet delivered. `arcl_clear_input` also releases the mouse buttons and drops that motion.
+- `arcl_audio_record`'s `stop` also returns `seconds` and `rms`, and with `inline: true` puts the WAV, base64-encoded, in `audio_wav_base64` (up to 2 MB, about 12 seconds; longer recordings return `inline_omitted`, so use `path`).
 
 ### Key names for `arcl_key`
 
@@ -212,7 +337,7 @@ Each entry of `results` gives the frame number after the run, PC, SR, the data a
 {"frames":240,"variants":[{"path":"stay.png"},{"buttons":["a"],"path":"fire.png"},{"keys":["space"],"path":"space.png"}]}
 ```
 
-Each copy takes a copy of the machine state (about 3 MB), the RAM (12 MB) and the inserted disk images (a few to a dozen ms per copy).
+Each copy takes a copy of the machine state (about 3 MB), the RAM (12 MB by default) and the inserted disk images (a few to a dozen ms per copy).
 
 ### `arcl_disasm`
 
@@ -221,9 +346,9 @@ Disassembles 68000 instructions in Motorola syntax.
 | Argument | Meaning |
 |---|---|
 | `address` | Start address. Defaults to the current PC |
-| `count` | Number of instructions (1-64, default 1) |
+| `count` | Number of instructions (1-256, default 8) |
 
-In the response, `address` / `opcode` / `text` / `length` describe the first instruction, and `instructions` lists the address, bytes and text of each one.
+In the response, `address` / `opcode` / `text` / `length` describe the first instruction, and `instructions` lists the address, bytes, text and length of each one.
 
 ```json
 {"address":"0x00ff0010","opcode":"0x46fc","text":"MOVE #$2700,SR","length":4,
@@ -237,7 +362,7 @@ In the response, `address` / `opcode` / `text` / `length` describe the first ins
 
 Check the exact set of exposed tools and their arguments via `tools/list` on the connection. Regular save states use 10 slots numbered 0–9, named snapshots allow up to 32 entries, and rewind holds 8 entries. These are all in-memory saves and do not support resuming from a file after the process has exited.
 
-A successful restore pauses execution and invalidates stale host input, pending audio playback, and any derived screen output. The saved MFP queue and joypad values are restored as part of the machine state. If you need a fresh screen, execute the next frame. Full mid-frame resumption from something like a PC breakpoint is not guaranteed.
+A successful restore pauses execution and invalidates stale host input, pending audio playback, and any derived screen output. The saved MFP queue and joypad values are restored as part of the machine state. If you need a fresh screen, execute the next frame. States resume at a frame boundary, so a state saved while stopped mid-frame at a breakpoint restarts that frame from its start when restored.
 
 ## Command line
 
@@ -259,7 +384,10 @@ arcl_windows_x68k_goose.exe [options] [disk-image]
 | `--frames N` | End regular execution after N frames. Not used with ARCL |
 | `--dump-frame PATH` | Destination for the BMP screenshot during regular execution. The `.bmp` extension is recommended |
 | `--dump-after-frames N` | Frame at which the screenshot is taken. Default is 1200 |
-| `--ram N` | Accepted for compatibility, but RAM is fixed at 12 MB |
+| `--ram N` | Main RAM in MB (1 to 12). Default is 12. `arcl_windows_x68k` defaults to 2, so pass `--ram 2` to compare the two under the same conditions |
+| `--mercury` | Attach the Mercury Unit (PCM and YMF288 at `$ECC000`). `arcl_windows_x68k` always has it, so pass it to compare the two under the same conditions |
+| `--cpu 68000\|68030\|68040` | Machine. Default 68000. 68030 is the X68030; 68040 is the X68030 with a 68040 and its FPU (see [X68030](#x68030---cpu-68030)) |
+| `--ext-mem` | Attach the X68030's expansion RAM (16 MB at `$01000000`; 68030 or 68040) |
 | `--help` / `-h` | Show help and exit |
 
 Example of running headlessly for a fixed number of frames and saving a screenshot. When using `--no-window` outside of ARCL, you need either `--frames` or `--dump-frame`.
@@ -309,11 +437,13 @@ The Linux window (SDL2) has no menus. For now, these keys and dropping a file st
 |---|---|
 | F5 | Reset |
 | F11 | Switch the display scale between 1x and 2x |
+| Pause | Pause and resume |
+| PrintScreen | Saves the screen as `x68k_<frame>.png` in the working directory |
 | F12 / middle click | Capture and release the mouse |
 | Esc / closing the window | Quit |
 | Dropping a disk image on the window | Insert it into FD0 and reset (`.hdf` / `.hds` go to the HDD) |
 
-FD1, the clock, the initial screen, run-ahead, the state slots and the mouse speed can't be changed from the Linux window. Set them with launch arguments (`--clock`, `--mode`, `--run-ahead` and so on) or in the INI file. Keys are mapped to the X68000 keys by their position on a Japanese keyboard.
+FD1, the clock, the CPU, the initial screen, run-ahead, the state slots and the mouse speed can't be changed from the Linux window. Set them with launch arguments (`--clock`, `--cpu`, `--mode`, `--run-ahead` and so on) or in the INI file (`cpu=68030` and so on for the CPU). Keys are mapped to the X68000 keys by their position on a Japanese keyboard.
 
 A build that never opens a window (ARCL and `--no-window` only) needs no SDL2. Replace the line `c_libs_linux = ["SDL2"];` in `src/main.build` with `c_defines_linux = ["X68K_NO_SDL"];` and build. The unit tests are built this way, so they run without SDL2.
 
@@ -328,6 +458,8 @@ goose build src/test_core.goose -o ./test_core
 |---|---|
 | [src/main.goose](src/main.goose) / [src/launch_args.goose](src/launch_args.goose) | Startup, GUI/ARCL event loop / parsing launch arguments |
 | `src/m68k_*` | CPU instructions, MMU |
+| `src/m30_*` | The 68030 and 68040 integer units and MMUs, the X68030 bus (checked against Musashi with [tools/m30/](tools/m30/README.md)) |
+| `src/m40_*` | The 68040 FPU, extended-precision arithmetic (SoftFloat), packed decimal conversion |
 | `src/x68k_mfp/fdc/dmac/sasi/rtc.goose` | Peripherals |
 | [src/x68k_dma_bus.goose](src/x68k_dma_bus.goose) | DMAC channel 1-3 transfers (through the MMU; the channel 0 FDC transfer lives in the MMU) |
 | [src/x68k_adpcm.goose](src/x68k_adpcm.goose) / [src/x68k_opm.goose](src/x68k_opm.goose) | ADPCM (MSM6258) / FM synthesis (YM2151, rewritten from fmgen) |
@@ -336,6 +468,9 @@ goose build src/test_core.goose -o ./test_core
 | [src/x68k_emu.goose](src/x68k_emu.goose) | Frame progression and shared reset logic |
 | [src/x68k_state.goose](src/x68k_state.goose) | Shared save logic for regular saves, snapshots, and rewind, including the copies of RAM and the disk images |
 | [src/x68k_session.goose](src/x68k_session.goose) / [src/x68k_input.goose](src/x68k_input.goose) | Shared execution control and input handling across frontends |
+| [src/x68k_sylvia.goose](src/x68k_sylvia.goose) / [src/x68k_olivia.goose](src/x68k_olivia.goose) | Sylvia (native sprites, `$EB7000`) / Olivia (native 3D, `$EB5000`) |
+| [src/x68k_mercury.goose](src/x68k_mercury.goose) / [src/x68k_ymf288.goose](src/x68k_ymf288.goose) | Mercury Unit (PCM and MU4, `$ECC000`) / its FM chip (YMF288, rewritten from fmgen) |
+| [src/x68k_break.goose](src/x68k_break.goose) | The breakpoint and watchpoint table |
 | [src/mcp_server.goose](src/mcp_server.goose) / [src/mcp_args.goose](src/mcp_args.goose) | JSON-RPC parsing, exposed tools, responses / reading tool arguments |
 | [src/x68k_config.goose](src/x68k_config.goose) | GUI INI handling. Independent of machine save states |
 | [src/x68k_ahead.goose](src/x68k_ahead.goose) | Running ahead (copies on worker threads / the screen shown ahead in the window) |
@@ -346,14 +481,14 @@ In the original development tree, release/debug CPU, device, save, lifecycle-man
 
 **This public-distribution layout does not include `test_*.goose`, the corresponding test `.build` files, `tools/architecture/`, or the development `ARCHITECTURE_*.md` files.** The verification described above was performed in the original development tree; it does not mean the same automated tests can be re-run from this folder alone.
 
-A unit test of the core that needs neither BIOS nor disk images is included as [src/test_core.goose](src/test_core.goose). It checks CPU flag computation and instruction execution, exceptions, the key map used for typing, the FDC command tables, DMAC registers the RTC calendar arithmetic and the disassembler's output.
+A unit test of the core that needs neither BIOS nor disk images is included as [src/test_core.goose](src/test_core.goose). It checks CPU flag computation and instruction execution, exceptions, the key map used for typing, the FDC command tables, DMAC registers the RTC calendar arithmetic, the disassembler's output, breakpoints, the drawing and state round trip of Sylvia and Olivia, the Mercury Unit's PCM, DMA and interrupt, the X68030 bus and internal SCSI, and the 68040 FPU.
 
 ```powershell
 goose build .\src\test_core.goose -o .\test_core.exe
 .\test_core.exe
 ```
 
-It prints `471 / 471 checks passed` when everything passes, and reports each failure and exits with status 1 otherwise. Building with `--debug` also enables the overflow and range checks.
+It prints `567 / 567 checks passed` when everything passes, and reports each failure and exits with status 1 otherwise. Building with `--debug` also enables the overflow and range checks.
 
 ## Troubleshooting and known limitations
 
@@ -361,7 +496,7 @@ It prints `471 / 471 checks passed` when everything passes, and reports each fai
 - If the GUI starts with an unintended disk, either launch with `--no-disk` or move the INI file aside after quitting. ARCL does not read the INI.
 - If no audio device is available, the emulator warns and runs silently.
 - Paths are handled as UTF-8, so non-ASCII names open, but their length is limited by Win32 `MAX_PATH` (260 characters), and Linux keeps the same limit.
-- `arcl_screenshot` writes PNG when the path ends in `.png` and BMP otherwise. Scaling, cropping and inline results are not supported.
+- `arcl_screenshot`'s `path` gets PNG when it ends in `.png` and BMP otherwise (`arcl_windows_x68k` always writes PNG).
 - `arcl_console_read` reads half-width characters only; kanji and kana come back as `?`.
 - The emulator assumes a single registered machine instance. Core sharing across multiple instances, RS-232C, and full compatibility with every VRAM mode/piece of software are unsupported or unverified.
 - CPU tracing (the T bit in SR) takes a trace exception after each instruction. When the instruction itself enters an exception, such as TRAP, no trace exception follows, unlike the real CPU.
@@ -370,6 +505,6 @@ When reporting a bug, please include the build type, operating system and enviro
 
 ## Provenance and rights information
 
-See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the provenance of the original port and the sound code, and [src/sound/fmgen-readme.txt](src/sound/fmgen-readme.txt) for the original text of the bundled FMGEN notes and terms. `src/x68k_opm.goose` is FMGEN's OPM rewritten in Goose, and FMGEN's terms apply to it. Note the distinction between the Goose compiler's own license and the terms of the ported/third-party code included in the emulator.
+See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the provenance of the original port and the sound code, and [src/sound/fmgen-readme.txt](src/sound/fmgen-readme.txt) for the original text of the bundled FMGEN notes and terms. `src/x68k_opm.goose` is FMGEN's OPM and `src/x68k_ymf288.goose` is FMGEN's OPNA and PSG, rewritten in Goose, and FMGEN's terms apply to them. Note the distinction between the Goose compiler's own license and the terms of the ported/third-party code included in the emulator.
 
 Rights to the BIOS, CG-ROM, OS, games, and disk images belong to their respective rights holders. The source distribution does not include this actual data, nor any personal SRAM or configuration files.

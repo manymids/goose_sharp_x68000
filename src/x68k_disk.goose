@@ -13,6 +13,7 @@ namespace disk;
 let ::FDD_XDF_BYTES = 1261568;  // 2HD: 154 トラック * 8 セクタ * 1024 バイト
 let ::FDD_MAX_IMAGE = 4194304;  // D88 / DIM の上限
 let ::HDD_MAX_BYTES = 41943040; // SASI は 40 MB まで
+let ::HDD_MAX_SCSI_BYTES = 1073741824; // X68030 の内蔵 SCSI は 1 GB まで読む
 let ::HDD_SECTOR_BYTES = 256;
 let DIM_HEADER = 256;
 let D88_HEADER = 0x2B0;
@@ -46,6 +47,8 @@ var ::g_disk: DiskState = DiskState {};
 var g_fd0: u8[>..] = [];
 var g_fd1: u8[>..] = [];
 var g_hdd: u8[>..] = [];
+// 読み込める HDD イメージの大きさ。X68030 (SCSI) では HDD_MAX_SCSI_BYTES にする。
+var ::g_hdd_limit: i64 = HDD_MAX_BYTES;
 
 // ---------------------------------------------------------------
 // 挿抜の通知
@@ -178,7 +181,7 @@ fn hdd_loaded() -> bool {
 // 読めなかったときは、入っていたイメージも外れる。
 fn hdd_load(path: const u8[:]) -> bool {
     var file: u8[>..] = [];
-    let n = read_image(path, HDD_MAX_BYTES, file);
+    let n = read_image(path, g_hdd_limit, file);
     if n <= 0 {
         g_hdd.clear();
         return false;
@@ -223,6 +226,24 @@ fn hdd_read(sector: u32, dst: u8[HDD_SECTOR_BYTES]&) -> i32 {
     let found, at = hdd_sector_at(sector);
     if found == 1 { copy_into(dst[..], g_hdd[at..at + HDD_SECTOR_BYTES]); }
     return found;
+}
+
+// X68030 の SCSI (512 バイトのセクタ) から: イメージの at バイト目。イメージの外は 0。
+fn hdd_byte(at: i64) -> u8 {
+    if at < 0 || at >= g_hdd.len { return 0; }
+    return g_hdd[at];
+}
+
+fn hdd_bytes() -> i64 {
+    return g_hdd.len;
+}
+
+// at から src を書く。全部がイメージの中に収まらなければ書かずに false。
+fn hdd_write_at(at: i64, src: const u8[:]) -> bool {
+    if at < 0 || at + src.len > g_hdd.len { return false; }
+    note_write(2, at, src.len);
+    copy_into(g_hdd[at..at + src.len], src);
+    return true;
 }
 
 fn hdd_write(sector: u32, src: u8[HDD_SECTOR_BYTES]&) -> i32 {
@@ -499,7 +520,7 @@ fn state_ok(s: DiskState&, bytes: i64[DISK_IMAGES]) -> bool {
         if d.d88_top > len || d.d88_cur > len { return false; }
         if d.delay < 0 || d.delay > MEDIA_DELAY_FRAMES { return false; }
     }
-    return bytes[2] >= 0 && bytes[2] <= HDD_MAX_BYTES;
+    return bytes[2] >= 0 && bytes[2] <= g_hdd_limit;
 }
 
 // 保存してあった状態とイメージに入れ替える。state_ok を通したものだけを渡すこと。

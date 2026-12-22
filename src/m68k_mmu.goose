@@ -11,6 +11,11 @@ import .x68k_rtc;
 import .x68k_adpcm;
 import .x68k_scc;
 import .x68k_opm;
+import .x68k_break;
+import .x68k_sylvia;
+import .x68k_olivia;
+import .x68k_mercury;
+import .x68k_spc030;
 namespace mmu;
 
 let ::ADDR_MASK = 0x00FFFFFF; // 68000 のアドレスバスは 24 bit
@@ -60,6 +65,9 @@ struct M68kMMU {
     fdc: X68kFDC = X68kFDC {},
     dmac: X68kDMAC = X68kDMAC {},
     sasi: X68kSASI = X68kSASI {},
+    // X68030: SASI はなく、$E96020-$E9603F に内蔵 SCSI (SPC) がある。
+    machine030: bool = false,
+    spc: Spc030 = Spc030 {},
     pal: u8[1024] = [0; 1024],
     vcreg: u8[1024] = [0; 1024],
     sprite: u8[2048] = [0; 2048],
@@ -402,7 +410,7 @@ fn bus_error8(mmu: M68kMMU&, a: u32, write: bool) -> bool {
         return !(a >= 0xEAFF81 && a <= 0xEAFF89 && (a & 1) != 0);
     }
     if a < 0xEC0000 { return mmu.sprite_absent(a); }
-    if a < 0xED0000 { return true; }
+    if a < 0xED0000 { return !(a >= 0xECC000 && a < 0xECE000 && mcry::enabled()); } // Mercury Unit (--mercury)
     if a < 0xED4000 { return false; } // SRAM
     if a < 0xF00000 { return true; }
     return write; // CGROM, IPLROM
@@ -472,6 +480,9 @@ let PAGE_PIA: u32 = 0x74D;       // $E9A000 8255 (ジョイスティック、ADP
 let PAGE_IOC: u32 = 0x74E;       // $E9C000 IOC (割り込みの状態とベクタ)
 let PAGE_XAREA: u32 = 0x757;     // $EAE000 拡張 RAM のエリアセット ($EAFF81-$EAFF89)
 let PAGE_SPRITE: u32 = 0x758;    // $EB0000 スプライト ($EB0000-$EB07FF) と BG レジスタ ($EB0800-$EB081F)
+let PAGE_OLIVIA: u32 = 0x75A;    // $EB4000 Olivia (ネイティブ 3D、$EB5000-$EB5FFF)
+let PAGE_SYLVIA: u32 = 0x75B;    // $EB6000 Sylvia (ネイティブスプライト、$EB7000-$EB7FFF)
+let PAGE_MERCURY: u32 = 0x766;   // $ECC000 Mercury Unit (--mercury のとき。$ECC000-$ECDFFF)
 
 // 区画の先頭から 256 バイトだけで応答する機器かどうか。
 fn in_first_256(a: u32) -> bool {
@@ -506,9 +517,17 @@ fn read_sysport(mmu: M68kMMU&, a: u32) -> u8 {
         if reg == 0 { return 0xF0 | mmu.sysport_contrast; }
         if reg == 1 { return 0xF0 | mmu.sysport_monitor; }
         if reg == 3 { return 0xF0 | mmu.sysport_keyctrl; }
-        if reg == 5 { return 0xF0 | mmu.sysport_cputype; }
+        if reg == 5 { return mmu.sysport_cputype; } // 68000 は $FF、X68030 は $DC (上位のビットを足さない)
     }
     return 0xFF;
+}
+
+// X68030 の $E96000-$E97FFF: $E96020-$E9603F が内蔵 SCSI。$E96000-$E9601F は SASI がないので
+// XEiJ と同じく 00, 00, FF, FF の並びを返す (arcl と同じ)。
+fn read_scsi030(mmu: M68kMMU&, a: u32) -> u8 {
+    if a >= 0xE96020 && a < 0xE96040 { return mmu.spc.read(a); }
+    if a < 0xE96020 { return if (a & 2) != 0 { 0xFF } else { 0 }; }
+    return 0;
 }
 
 fn io_read8(mmu: M68kMMU&, a: u32) -> u8 {
@@ -528,6 +547,7 @@ fn io_read8(mmu: M68kMMU&, a: u32) -> u8 {
         PAGE_ADPCM => { return if in_first_256(a) { mmu.adpcm.read(a) } else { 0 }; },
         PAGE_FDC => { return if in_first_256(a) { mmu.fdc.read((a & 0x07) as i32) } else { 0 }; },
         PAGE_SASI => {
+            if mmu.machine030 { return mmu.read_scsi030(a); }
             let v = mmu.sasi.read(a);
             mmu.sasi_note();
             return v;
@@ -552,6 +572,9 @@ fn io_read8(mmu: M68kMMU&, a: u32) -> u8 {
             if a < 0xEB0820 { return mmu.bgreg[a & 0x1F]; }
             return 0;
         },
+        PAGE_OLIVIA => { return if a >= 0xEB5000 { n3d::read(a) } else { 0 }; },
+        PAGE_SYLVIA => { return if a >= 0xEB7000 { syl::read(a) } else { 0 }; },
+        PAGE_MERCURY => { return mcry::read(a); },
         _ => {},
     }
     // I/O の区画の外: BG / PCG RAM、SRAM、CGROM、IPL ROM
@@ -563,7 +586,13 @@ fn io_read8(mmu: M68kMMU&, a: u32) -> u8 {
 }
 
 // 8 bit 読み出し。RAM、GVRAM、TVRAM の順に見て、残りは mmu::io_read8 へ。
-fn read8(mmu: M68kMMU&, addr: u32) -> u8 {
+inline fn read8(mmu: M68kMMU&, addr: u32) -> u8 {
+    let v = mmu.read8_bus(addr);
+    if g_break_watch_on { brk::note(addr & ADDR_MASK, 1, v, false, mmu.inst_pc); }
+    return v;
+}
+
+fn read8_bus(mmu: M68kMMU&, addr: u32) -> u8 {
     let a = addr & ADDR_MASK;
     if mmu.cpu_access {
         if (mmu.failed() || mmu.user_mode || a >= 0xE86000) && mmu.check8(a, false) { return 0xFF; }
@@ -603,7 +632,10 @@ fn peek8(mmu: M68kMMU&, addr: u32) -> u8 {
         return mmu.mfp.last_key;
     }
     if (a & 0xFFFF00) == 0xE94000 { return mmu.fdc.peek((a & 0x07) as i32); }
-    if (a & 0x00FFE000) == 0x00E96000 { return mmu.sasi.peek(a); }
+    if (a & 0x00FFE000) == 0x00E96000 {
+        if mmu.machine030 { return if a >= 0xE96020 && a < 0xE96040 { mmu.spc.peek(a) } else { mmu.read_scsi030(a) }; }
+        return mmu.sasi.peek(a);
+    }
     return mmu.read8(addr);
 }
 
@@ -756,7 +788,10 @@ fn write_opm(mmu: M68kMMU&, a: u32, val: u8) {
         mmu.opm.regs[mmu.opm.addr] = val;
         if mmu.opm.addr == 0x08 { mmu.opm.key_on[val & 7] = (val >> 3) & 15; }
         // レジスタ $1B の bit 7 (CT1) は ADPCM のクロックの切り替えにつながっている
-        if mmu.opm.addr == 0x1B { mmu.adpcm.set_clock((val >> 5) & 4); }
+        if mmu.opm.addr == 0x1B {
+            mmu.adpcm.set_clock((val >> 5) & 4);
+            if mmu.machine030 { mmu.fdc.force_ready = (val & 0x40) != 0; } // bit 6: FDC の強制レディ
+        }
         mmu.fm.write_io(1, val);
     }
 }
@@ -809,6 +844,10 @@ fn io_write8(mmu: M68kMMU&, a: u32, val: u8) {
             }
         },
         PAGE_SASI => {
+            if mmu.machine030 {
+                if a >= 0xE96020 && a < 0xE96040 { mmu.spc.write(a, val); }
+                return;
+            }
             mmu.sasi.write(a, val);
             mmu.sasi_note();
         },
@@ -829,6 +868,9 @@ fn io_write8(mmu: M68kMMU&, a: u32, val: u8) {
             if a < 0xEB0800 { mmu.sprite[a & 0x7FF] = val; }
             else if a < 0xEB0820 { mmu.bgreg[a & 0x1F] = val; }
         },
+        PAGE_OLIVIA => { if a >= 0xEB5000 { n3d::write(a, val); } },
+        PAGE_SYLVIA => { if a >= 0xEB7000 { syl::write(a, val); } },
+        PAGE_MERCURY => { mcry::write(a, val); },
         _ => {
             if a >= 0xEB8000 && a < 0xEC0000 { mmu.write_bgram((a - 0xEB8000) as i32, val); }
             else if a >= 0xED0000 && a < 0xED4000 { x68k_sram_write((a - 0xED0000) as i32, val); }
@@ -837,7 +879,12 @@ fn io_write8(mmu: M68kMMU&, a: u32, val: u8) {
 }
 
 // 8 bit 書き込み。RAM、GVRAM、TVRAM の順に見て、残りは mmu::io_write8 へ。
-fn write8(mmu: M68kMMU&, addr: u32, val: u8) {
+inline fn write8(mmu: M68kMMU&, addr: u32, val: u8) {
+    if g_break_watch_on { brk::note(addr & ADDR_MASK, 1, val, true, mmu.inst_pc); }
+    mmu.write8_bus(addr, val);
+}
+
+fn write8_bus(mmu: M68kMMU&, addr: u32, val: u8) {
     let a = addr & ADDR_MASK;
     if mmu.cpu_access {
         if (mmu.failed() || mmu.user_mode || a >= 0xE86000) && mmu.check8(a, true) { return; }
@@ -880,7 +927,13 @@ fn ram32(addr: u32) -> bool {
 }
 
 // 16 ビット、ビッグエンディアンの読み出し
-fn read16(mmu: M68kMMU&, addr: u32) -> u16 {
+inline fn read16(mmu: M68kMMU&, addr: u32) -> u16 {
+    let v = mmu.read16_bus(addr);
+    if g_break_watch_on { brk::note(addr & ADDR_MASK, 2, v, false, mmu.inst_pc); }
+    return v;
+}
+
+fn read16_bus(mmu: M68kMMU&, addr: u32) -> u16 {
     let a = addr & ADDR_MASK;
     if mmu.cpu_access && (mmu.failed() || (a & 1) != 0 || mmu.user_mode) && mmu.check_wide(a, false) { return 0xFFFF; }
     if !(mmu.reset_overlay && a < 8) && ram16(addr) {
@@ -901,7 +954,12 @@ fn read16(mmu: M68kMMU&, addr: u32) -> u16 {
 }
 
 // 16 ビット、ビッグエンディアンの書き込み
-fn write16(mmu: M68kMMU&, addr: u32, val: u16) {
+inline fn write16(mmu: M68kMMU&, addr: u32, val: u16) {
+    if g_break_watch_on { brk::note(addr & ADDR_MASK, 2, val, true, mmu.inst_pc); }
+    mmu.write16_bus(addr, val);
+}
+
+fn write16_bus(mmu: M68kMMU&, addr: u32, val: u16) {
     let a = addr & ADDR_MASK;
     if mmu.cpu_access && (mmu.failed() || (a & 1) != 0 || mmu.user_mode) && mmu.check_wide(a, true) { return; }
     if ram16(addr) {
@@ -921,7 +979,13 @@ fn write16(mmu: M68kMMU&, addr: u32, val: u16) {
 }
 
 // 32 ビット、ビッグエンディアンの読み出し
-fn read32(mmu: M68kMMU&, addr: u32) -> u32 {
+inline fn read32(mmu: M68kMMU&, addr: u32) -> u32 {
+    let v = mmu.read32_bus(addr);
+    if g_break_watch_on { brk::note(addr & ADDR_MASK, 4, v, false, mmu.inst_pc); }
+    return v;
+}
+
+fn read32_bus(mmu: M68kMMU&, addr: u32) -> u32 {
     let a = addr & ADDR_MASK;
     if mmu.cpu_access && (mmu.failed() || (a & 1) != 0 || mmu.user_mode) && mmu.check_wide(a, false) { return 0xFFFFFFFF; }
     if !(mmu.reset_overlay && a < 8) && ram32(addr) {
@@ -934,7 +998,12 @@ fn read32(mmu: M68kMMU&, addr: u32) -> u32 {
 }
 
 // 32 ビット、ビッグエンディアンの書き込み
-fn write32(mmu: M68kMMU&, addr: u32, val: u32) {
+inline fn write32(mmu: M68kMMU&, addr: u32, val: u32) {
+    if g_break_watch_on { brk::note(addr & ADDR_MASK, 4, val, true, mmu.inst_pc); }
+    mmu.write32_bus(addr, val);
+}
+
+fn write32_bus(mmu: M68kMMU&, addr: u32, val: u32) {
     let a = addr & ADDR_MASK;
     if mmu.cpu_access && (mmu.failed() || (a & 1) != 0 || mmu.user_mode) && mmu.check_wide(a, true) { return; }
     if ram32(addr) {

@@ -78,10 +78,22 @@ struct X68kFDC {
     prm_buf: u8[16] = [0; 16],
     data_buf: u8[8192] = [0; 8192],
     int_pending: bool = false,
+    // X68030 だけ: ディスクがなくてもレディと答える (arcl は X68030 のリセットで立て、OPM の $1B の bit 6 で切り替える)
+    force_ready: bool = false,
 }
 type ::X68kFDC = fdc::X68kFDC;
 
 // 実行相で受け渡すバイト数。実行相でなければ 0。
+fn ready(fdc: X68kFDC&) -> bool {
+    return disk::fd_loaded(fdc.drv) || fdc.force_ready;
+}
+
+// レディと答えたがディスクがない: ID が見つからない (arcl の FDD_Seek の失敗と同じ)
+fn no_data(fdc: X68kFDC&) {
+    fdc.st0 |= FDC_ST0_AT;
+    fdc.st1 |= FDC_ST1_ND;
+}
+
 fn exec_len(fdc: X68kFDC&) -> i32 {
     match fdc.phase {
         Exec e => e.len,
@@ -143,13 +155,13 @@ fn exec_cmd(fdc: X68kFDC&) {
             fdc.st0 = us;
             var st3: u8 = us;
             if fdc.cyl == 0 { st3 |= FDC_ST3_T0; }
-            if disk::fd_loaded(fdc.drv) { st3 |= FDC_ST3_RY; }
+            if fdc.ready() { st3 |= FDC_ST3_RY; }
             fdc.rsp_buf[0] = st3;
         },
         FDC_RECALIBRATE => {
             fdc.st0 = (fdc.prm_buf[1] & 7);
             fdc.cyl = 0;
-            if !disk::fd_loaded(fdc.drv) {
+            if !fdc.ready() {
                 fdc.st0 |= FDC_ST0_AT | FDC_ST0_NR; // ディスクなし
             } else if fdc.drv >= 0 && fdc.drv < 2 {
                 fdc.st0 |= FDC_ST0_SE; // ディスクとドライブあり
@@ -185,7 +197,7 @@ fn exec_cmd(fdc: X68kFDC&) {
                 fdc.rsp_buf[5] = 1; // セクタ番号は 1 から
                 fdc.rsp_buf[6] = 3; // 1024 バイト (2HD)
             } else {
-                fdc.st0 |= FDC_ST0_AT | FDC_ST0_NR;
+                if fdc.force_ready { fdc.no_data(); } else { fdc.st0 |= FDC_ST0_AT | FDC_ST0_NR; }
                 fdc.rsp_buf[0] = fdc.st0;
                 fdc.rsp_buf[1] = fdc.st1;
                 fdc.rsp_buf[2] = fdc.st2;
@@ -212,7 +224,7 @@ fn exec_cmd(fdc: X68kFDC&) {
                     fdc.write_pos = 0;
                 }
             } else {
-                fdc.st0 |= FDC_ST0_AT | FDC_ST0_NR;
+                if fdc.force_ready { fdc.no_data(); } else { fdc.st0 |= FDC_ST0_AT | FDC_ST0_NR; }
                 fdc.ephase_end();
             }
         },
@@ -237,7 +249,7 @@ fn exec_cmd(fdc: X68kFDC&) {
                     fdc.ephase_end();
                 }
             } else {
-                fdc.st0 |= FDC_ST0_AT | FDC_ST0_NR;
+                if fdc.force_ready { fdc.no_data(); } else { fdc.st0 |= FDC_ST0_AT | FDC_ST0_NR; }
                 fdc.ephase_end();
             }
         },

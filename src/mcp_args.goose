@@ -89,6 +89,15 @@ fn extract_json_int(obj: const u8[:], key: const u8[:], default_val: i32) -> i32
     return v as! i32;
 }
 
+// 真偽値のメンバ。キーが無いか、true / false でなければ default_val。
+fn extract_json_bool(obj: const u8[:], key: const u8[:], default_val: bool) -> bool {
+    let value, found = json_member(obj, key);
+    if !found { return default_val; }
+    if value == "true" { return true; }
+    if value == "false" { return false; }
+    return default_val;
+}
+
 // 番地や値を表す文字列を XEiJ と同じ規則で読む。"0x" か "$" で始まる、"h" で終わる、
 // または a-f を含むなら 16 進、それ以外は 10 進 (負数は 32 bit の 2 の補数)。
 fn parse_addr_text(text: const u8[:]) -> u32, bool {

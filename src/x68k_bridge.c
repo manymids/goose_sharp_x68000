@@ -96,6 +96,11 @@ static void *host_calloc(size_t n, size_t size) {
     return calloc(n, size);
 }
 static char g_sys_dir[PATH_CAP];
+/* X68030: the IPL ROM is iplrom30.dat (iplrom.dat as a fallback, as arcl_windows_x68k does) and the
+ * SRAM image is sram030.dat. */
+static int g_machine030 = 0;
+void c_set_machine030(int on) { g_machine030 = on != 0; }
+static const char *sram_file_name(void) { return g_machine030 ? "sram030.dat" : "sram.dat"; }
 #define CGROM_SIZE (768 * 1024)        // 768KB
 #define IPL_SIZE   (128 * 1024)        // 128KB
 #define SRAM_SIZE  (16 * 1024)         // 16KB
@@ -143,6 +148,18 @@ static void stamp_sram_ram_size(void) {
     g_sram[11] = (uint8_t)ram;
 }
 
+/* X68030: like arcl_windows_x68k (WinX68k_PatchX68030AfterROM), write the machine type $DC at $FFFFFF
+   and the main RAM size at $FF09F8 (big endian) into the loaded IPL ROM. */
+static void stamp_ipl30(void) {
+    if (!g_machine030 || !g_iplrom) return;
+    uint32_t ram = (uint32_t)g_ram_bytes;
+    g_iplrom[0x1FFFF] = 0xDC;
+    g_iplrom[0x109F8] = (uint8_t)(ram >> 24);
+    g_iplrom[0x109F9] = (uint8_t)(ram >> 16);
+    g_iplrom[0x109FA] = (uint8_t)(ram >> 8);
+    g_iplrom[0x109FB] = (uint8_t)ram;
+}
+
 int c_mem_set_ram_mb(int32_t mb) {
     if (mb < 1 || mb > 12) return 0;
     int32_t bytes = mb * 1024 * 1024;
@@ -159,6 +176,7 @@ int c_mem_set_ram_mb(int32_t mb) {
     g_ram_bytes = bytes;
     if (g_ram_limit_slot) *g_ram_limit_slot = g_ram_bytes;
     stamp_sram_ram_size();
+    if (g_mem_ready) stamp_ipl30();
     return 1;
 }
 
@@ -183,14 +201,16 @@ int x68k_mem_init(X68kByteView sys_bytes) {
     }
 
     // Load ROMs with fallback search
-    int ipl_ok = load_rom_file("iplrom.dat", sys_dir, g_iplrom, IPL_SIZE);
+    int ipl_ok = g_machine030 ? load_rom_file("iplrom30.dat", sys_dir, g_iplrom, IPL_SIZE) : 0;
+    if (!ipl_ok) ipl_ok = load_rom_file("iplrom.dat", sys_dir, g_iplrom, IPL_SIZE);
     int cg_ok = load_rom_file("cgrom.dat", sys_dir, g_cgrom, CGROM_SIZE);
     if (sys_dir[0] && (!ipl_ok || !cg_ok)) {
         x68k_mem_destroy();
         return 0;
     }
-    load_rom_file("sram.dat", sys_dir, g_sram, SRAM_SIZE);
+    load_rom_file(sram_file_name(), sys_dir, g_sram, SRAM_SIZE);
     stamp_sram_ram_size();
+    if (ipl_ok) stamp_ipl30();
 
     g_mem_ready = 1;
     return 1;
@@ -207,11 +227,27 @@ static void save_sram_file(void) {
     char path[PATH_CAP];
     FILE *f;
     if (!g_mem_ready || !g_sram || !g_sys_dir[0]) return;
-    snprintf(path, sizeof(path), "%s" PATH_SEP "sram.dat", g_sys_dir);
+    snprintf(path, sizeof(path), "%s" PATH_SEP "%s", g_sys_dir, sram_file_name());
     f = path_fopen(path, PATH_MODE("wb"));
     if (!f) return;
     fwrite(g_sram, 1, SRAM_SIZE, f);
     fclose(f);
+}
+
+/* Switch the machine while running (the window's CPU menu): write back the old machine's SRAM, then
+ * load the IPL ROM and SRAM of the other one into the same buffers. The frontend resets afterwards. */
+int c_mem_switch_machine(int on030) {
+    int ipl_ok;
+    if (!g_mem_ready || !g_iplrom || !g_sram) return 0;
+    save_sram_file();
+    g_machine030 = on030 != 0;
+    ipl_ok = g_machine030 ? load_rom_file("iplrom30.dat", g_sys_dir, g_iplrom, IPL_SIZE) : 0;
+    if (!ipl_ok) ipl_ok = load_rom_file("iplrom.dat", g_sys_dir, g_iplrom, IPL_SIZE);
+    memset(g_sram, 0, SRAM_SIZE);
+    load_rom_file(sram_file_name(), g_sys_dir, g_sram, SRAM_SIZE);
+    stamp_sram_ram_size();
+    if (ipl_ok) stamp_ipl30();
+    return ipl_ok;
 }
 
 void x68k_mem_destroy(void) {
@@ -454,6 +490,33 @@ int c_set_run_ahead(int frames) {
 
 int c_get_run_ahead(void) {
     return g_run_ahead;
+}
+
+/* CPU menu: 0 = 68000 (X68000), 1 = 68030, 2 = 68040 (both on the X68030). The frontend tells the
+ * host what is running and whether the X68030 ROMs are there; a pick waits for the frontend. */
+int g_cpu_choice = 0;
+int g_cpu30_ok = 0;
+int g_cpu_switchable = 0;
+static int g_cpu_request = -1;
+
+void c_set_cpu_choice(int choice, int rom30_ok, int switchable) {
+    g_cpu_choice = choice;
+    g_cpu30_ok = rom30_ok != 0;
+    g_cpu_switchable = switchable != 0;
+    g_cpu_request = -1;
+    host_cpu_choice_changed();
+}
+
+void cpu_choice_request(int choice) {
+    if (!g_cpu_switchable || choice < 0 || choice > 2 || choice == g_cpu_choice) return;
+    if (choice != 0 && !g_cpu30_ok) return;
+    g_cpu_request = choice;
+}
+
+int c_take_cpu_request(void) {
+    int r = g_cpu_request;
+    g_cpu_request = -1;
+    return r;
 }
 
 int win32_ui_get_command(void) {

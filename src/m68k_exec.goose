@@ -3,10 +3,19 @@
 import .m68k_types;
 import .m68k_cpu;
 import .m68k_mmu;
+import .x68k_break;
 namespace m68k;
 
 // PC から次の 16bit ワードをフェッチ
 fn fetch16(cpu: M68kCPU&, mmu: M68kMMU&) -> u16 {
+    if g_break_watch_on {
+        // 命令の読み込みはウォッチポイントに数えない
+        g_break_fetching = true;
+        let w = mmu.read16(cpu.pc);
+        g_break_fetching = false;
+        cpu.pc += 2;
+        return w;
+    }
     let val = mmu.read16(cpu.pc);
     cpu.pc += 2;
     return val;

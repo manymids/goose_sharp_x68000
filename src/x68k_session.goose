@@ -3,6 +3,7 @@
 import .x68k_emu;
 import .x68k_state;
 import .x68k_input;
+import .x68k_break;
 namespace session;
 
 let ::SNAPSHOT_INVALID = -1;
@@ -26,16 +27,21 @@ fn run_frame(emu: X68kEmulator&) {
     if s.rewind_count < REWIND_SLOTS { s.rewind_count += 1; }
 }
 
-fn run(emu: X68kEmulator&, frames: i32) -> i32 {
+// frames フレーム進める。until_break ならブレークポイントに当たったところで止める
+// (当たったフレームも数える)。進めたフレーム数を返す。
+fn run(emu: X68kEmulator&, frames: i32, until_break: bool) -> i32 {
     if frames < 1 || frames > 36000 { return 0; }
     emu.is_paused = true;
     emu.hit_break = false;
+    g_break_hit = BreakHit {};
+    emu.break_stop = until_break;
     var used: i32 = 0;
     for _ in frames {
         run_frame(emu);
         used += 1;
         if emu.hit_break { break; }
     }
+    emu.break_stop = false;
     return used;
 }
 

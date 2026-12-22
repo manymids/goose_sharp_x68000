@@ -24,6 +24,13 @@ import .x68k_config;
 import .x68k_ahead;
 import .x68k_scc;
 import .x68k_bridge;
+import .x68k_break;
+import .x68k_sylvia;
+import .x68k_olivia;
+import .x68k_mercury;
+import .x68k_dma_bus;
+import .m30_bus;
+import .x68k_spc030;
 
 var g_checks = 0;
 var g_failures = 0;
@@ -418,6 +425,18 @@ fn test_fdc_tables() {
     fdc.write(3, 0x08);
     fdc.write(3, 0x0F);
     check("a new command may interrupt the result phase", fdc.read(1) == 0x90 && result_left(fdc) == -1);
+
+    // X68030 の強制レディ: ディスクがなくてもレディと答え、読み出しはデータなしで終わる
+    var f2 = X68kFDC {};
+    f2.write(3, 0x04); f2.write(3, 0x00);
+    check("SenseDeviceStatus: no disk, not ready", (f2.read(3) & FDC_ST3_RY) == 0);
+    f2.force_ready = true;
+    f2.write(3, 0x04); f2.write(3, 0x00);
+    check("SenseDeviceStatus: forced ready", (f2.read(3) & FDC_ST3_RY) != 0);
+    for b in [0x46 as u8, 0, 0, 0, 1, 3, 1, 0x1B, 0xFF] { f2.write(3, b); }
+    let st0 = f2.read(3);
+    let st1 = f2.read(3);
+    check("ReadData: forced ready, no disk finds no data", (st0 & 0xC8) == 0x40 && (st1 & FDC_ST1_ND) != 0);
 }
 
 // デバッガ用の読み出しは、読むと状態が変わるレジスタを進めない。
@@ -884,7 +903,7 @@ fn test_launch_args() {
     var none: const u8[:][>..] = [];
     var o = LaunchOptions {};
     check("args: nothing gives the defaults", launch::parse(none, o) == "" && o.clock_mhz == 10 && o.screen_w == 768
-        && o.scale == 1 && !o.mcp_mode && !o.no_window && !o.content_set && o.max_frames == -1 && o.layers == -1);
+        && o.scale == 1 && !o.mcp_mode && !o.no_window && !o.content_set && o.max_frames == -1 && o.layers == -1 && !o.cpu_set);
 
     o = LaunchOptions {};
     check("args: a typical MCP launch", launch::parse(["--mcp", "--no-window", "--mcp-layers", "all", "--system-dir", "keropi", "GAME.XDF"], o) == ""
@@ -905,9 +924,25 @@ fn test_launch_args() {
     o = LaunchOptions {};
     check("args: -512 is a short form of --mode", launch::parse(["-512"], o) == "" && o.screen_w == 512 && o.mode_set);
     o = LaunchOptions {};
-    check("args: --ram other than 12 is noted, not refused", launch::parse(["--ram", "4"], o) == "" && o.ram_ignored);
+    check("args: --ram picks the RAM size", launch::parse(["--ram", "2"], o) == "" && o.ram_mb == 2);
     o = LaunchOptions {};
-    check("args: --ram 12 is quiet", launch::parse(["--ram", "12"], o) == "" && !o.ram_ignored);
+    check("args: --ram defaults to 12", launch::parse(["--ram", "12"], o) == "" && o.ram_mb == 12);
+    o = LaunchOptions {};
+    check("args: --mercury attaches the Mercury Unit", launch::parse(["--mercury"], o) == "" && o.mercury);
+    o = LaunchOptions {};
+    check("args: --cpu 68030 picks the X68030", launch::parse(["--cpu", "68030", "--ext-mem"], o) == "" && o.machine030 && o.ext_mem);
+    o = LaunchOptions {};
+    check("args: --cpu 68000 is the default machine", launch::parse(["--cpu", "68000"], o) == "" && !o.machine030 && o.cpu_set);
+    o = LaunchOptions {};
+    check("args: --cpu 68040 is the X68030 with a 68040", launch::parse(["--cpu", "68040", "--ext-mem"], o) == "" && o.machine030 && o.mpu040 && o.ext_mem);
+    o = LaunchOptions {};
+    check("args: --cpu 68030 after 68040 drops the 68040", launch::parse(["--cpu", "68040", "--cpu", "68030"], o) == "" && o.machine030 && !o.mpu040);
+    o = LaunchOptions {};
+    check("args: --cpu rejects other CPUs", launch::parse(["--cpu", "68060"], o) == "--cpu must be 68000, 68030 or 68040\n");
+    o = LaunchOptions {};
+    check("args: --ext-mem needs the X68030", launch::parse(["--ext-mem"], o) == "--ext-mem needs --cpu 68030 or 68040\n");
+    o = LaunchOptions {};
+    check("args: --ram out of range", launch::parse(["--ram", "13"], o) == "--ram must be 1 to 12\n");
     o = LaunchOptions {};
     check("args: --run-ahead", launch::parse(["--run-ahead", "2"], o) == "" && o.run_ahead == 2 && o.ahead_set);
     o = LaunchOptions {};
@@ -1120,6 +1155,11 @@ fn test_config() {
         && config::int_value(GUI_AHEAD) == 2);
     check("config: run_ahead stops at 4", config::set_int(GUI_AHEAD, 4) && !config::set_int(GUI_AHEAD, 5) && config::int_value(GUI_AHEAD) == 4);
     check("config: a scale of 3 is refused", config::int_value(GUI_SCALE) == 1);
+    check("config: the CPU is 68000 until the menu picks another", config::int_value(GUI_CPU) == 68000);
+    check("config: the CPU is 68000, 68030 or 68040", config::set_int(GUI_CPU, 68040) && !config::set_int(GUI_CPU, 68020) && config::int_value(GUI_CPU) == 68040);
+    config::parse("[gui]\r\nversion=1\r\ncpu=68030\r\n");
+    check("config: the CPU is read back", config::int_value(GUI_CPU) == 68030);
+    check("config: without iplrom30.dat the X68030 cannot be picked", !m30::rom30_files_ok("no-such-folder-for-rom30"));
     // 入れたパスはその絶対パスで持つ (Windows ではそのまま、Linux では作業フォルダの下の名前になる)
     var fd1_full: u8[781] = [0; 781];
     let fd1_len = c_full_path("C:\\x\\y.d88", fd1_full[0], 781);
@@ -1201,6 +1241,420 @@ fn test_ahead_pace() {
     check("pace: a slow frame restarts the wait", n == 0);
 }
 
+// ブレークポイントとウォッチポイントの表 (x68k_break) と、MMU からの知らせ。
+fn test_breakpoints() {
+    fresh();
+    brk::clear();
+    g_break_hit = BreakHit {};
+    let a = brk::add(BREAK_WRITE, 0x3002, 2);
+    let b = brk::add(BREAK_READ, 0x3010, 1);
+    check("break: ids count up from where they were", a > 0 && b == a + 1);
+    check("break: a watchpoint turns the memory hook on", g_break_watch_on && !g_break_exec_on);
+    g_mmu.write32(0x3000, 0x11223344);
+    check("break: a long write over the range hits on its first byte", g_break_hit.pending && g_break_hit.id == a
+        && g_break_hit.address == 0x3002 && g_break_hit.value == 0x33 && g_break_hit.is_write);
+    g_break_hit = BreakHit {};
+    g_mmu.read32(0x3000);
+    check("break: a read does not trip a write watchpoint", !g_break_hit.pending);
+    g_mmu.read8(0x3010);
+    check("break: a read watchpoint", g_break_hit.pending && g_break_hit.id == b && !g_break_hit.is_write);
+    g_break_hit = BreakHit {};
+    g_break_fetching = true;
+    g_mmu.read16(0x3010);
+    g_break_fetching = false;
+    check("break: instruction fetches are not counted", !g_break_hit.pending);
+    check("break: remove takes the id", brk::remove(a) && !brk::remove(a));
+    let c = brk::add(BREAK_EXEC, 0x4000, 4);
+    check("break: an exec range", brk::exec_hit(0x4002) && g_break_hit.id == c && !brk::exec_hit(0x4004));
+    brk::clear();
+    check("break: clear turns both hooks off", !g_break_watch_on && !g_break_exec_on);
+    for _ in BREAK_MAX { brk::add(BREAK_EXEC, 0, 1); }
+    check("break: the table holds eight", brk::add(BREAK_EXEC, 0, 1) < 0);
+    brk::clear();
+    g_break_hit = BreakHit {};
+}
+
+// Olivia: 画面座標の三角形と線、Z バッファ、点の変換、ステートの往復
+fn test_olivia() {
+    fresh();
+    n3d::reset();
+    var fb: u32[4096] = [0xFF000000; 4096];          // 64 x 64
+    n3d::flush(fb[..], 64, 64);                      // 画面の大きさを覚えさせる (描画矩形は全面)
+    // プリミティブ 2 つ: 手前 (深度 0x8000) の赤い三角形と、奥 (0x4000) の青い四角形
+    let prims: u16[24] = [0x0003, 0xF800, 0x00FF, 0x8000, 10, 50, 10, 0, 10, 10, 50, 0,
+                          0x0004, 0x001F, 0x00FF, 0x4000, 0, 63, 63, 0, 0, 0, 63, 63];
+    for i in 24 { g_mmu.write16(0x6000 + (i as u32) * 2, prims[i]); }
+    g_mmu.write32(0xEB5004, 0x6000);
+    g_mmu.write16(0xEB5008, 2);
+    g_mmu.write16(0xEB503E, 0x07E0);                  // 消去色 (緑)
+    g_mmu.write8(0xEB5000, 0x40);                     // CLEAR
+    g_mmu.write8(0xEB5000, 0x32);                     // DRAW_PRIMS
+    check("olivia: commands report OK", g_mmu.read16(0xEB5002) == 1);
+    check("olivia: the command register reads back as NOP", g_mmu.read8(0xEB5000) == 0);
+    n3d::flush(fb[..], 64, 64);
+    check_eq("olivia: the near triangle wins the depth test", fb[20 * 64 + 20], 0xFFFF0000);
+    check_eq("olivia: the far quad fills elsewhere", fb[60 * 64 + 60], 0xFF0000FF);
+    check("olivia: poly count after the flush", g_mmu.read32(0xEB5044) == 2 && g_mmu.read32(0xEB5048) > 0);
+    // 点の変換: 単位行列、投影中心 (128,128)、焦点 1.0、near 1.0 で (64, 0, 2) は x = 128 + 32
+    g_mmu.write32(0x6100, 64 << 16);
+    g_mmu.write32(0x6104, 0);
+    g_mmu.write32(0x6108, 2 << 16);
+    g_mmu.write32(0xEB5004, 0x6100);
+    g_mmu.write32(0xEB5058, 0x6200);
+    g_mmu.write16(0xEB5008, 1);
+    g_mmu.write8(0xEB5000, 0x20);
+    check("olivia: XFORM_POINTS projects through the view matrix", g_mmu.read16(0x6200) == 160 && g_mmu.read16(0x6202) == 128
+        && g_mmu.read16(0x6204) != 0);
+    g_mmu.write8(0xEB5000, 0x77);
+    check("olivia: an unknown command is a bad argument", g_mmu.read16(0xEB5002) == 4);
+    // 時刻: CLOCK で TIME_US に写す。読み出し専用は書けない
+    n3d::tick(16000000);
+    g_mmu.write8(0xEB5000, 0x43);
+    check("olivia: CLOCK latches the emulated time", g_mmu.read32(0xEB505C) == 16000);
+    g_mmu.write32(0xEB505C, 0);
+    check("olivia: TIME_US is read only", g_mmu.read32(0xEB505C) == 16000);
+    var saved: u8[>..] = [];
+    n3d::save_into(saved);
+    n3d::reset();
+    check("olivia: reset forgets the time", g_mmu.read32(0xEB505C) == 0);
+    check("olivia: a damaged state is refused", !n3d::load_from(saved[..saved.len - 1], false));
+    check("olivia: the state loads back", n3d::load_from(saved[..], true) && g_mmu.read32(0xEB505C) == 16000);
+    n3d::reset();
+}
+
+// Sylvia: CPU のバス経由で作成・転送・描画し、フレーム末の描画とステートの往復を確かめる
+fn test_sylvia() {
+    fresh();
+    syl::reset();
+    // 4x2 の絵: 赤、透明 (0x0001)、緑、青 / 白 x4
+    let pix: u16[8] = [0xF800, 0x0001, 0x07E0, 0x001F, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF];
+    for i in 8 { g_mmu.write16(0x5000 + (i as u32) * 2, pix[i]); }
+    g_mmu.write8(0xEB7002, 9);                       // SPRITE_ID
+    g_mmu.write32(0xEB701C, 0x00040002);              // 4 x 2
+    g_mmu.write16(0xEB7020, 0x0001);                  // 透明色
+    g_mmu.write8(0xEB7000, 0x01);
+    check("sylvia: create sets STATUS bit0", g_mmu.read8(0xEB702C) == 1);
+    check("sylvia: control bits clear themselves", g_mmu.read8(0xEB7000) == 0);
+    g_mmu.write32(0xEB7018, 0x00500000);              // DATA_ADDR は 24 bit ($005000)
+    g_mmu.write8(0xEB7000, 0x04);
+    g_mmu.write32(0xEB7004, 0x00030001);              // x 3, y 1
+    g_mmu.write8(0xEB7012, 0x04);                     // 描く
+    g_mmu.write8(0xEB7014, 0xFF);
+    g_mmu.write8(0xEB7000, 0x08);
+    var fb: u32[64] = [0xFF000000; 64];               // 8 x 8
+    syl::flush(fb[..], 8, 8);
+    check_eq("sylvia: red widens to full red", fb[1 * 8 + 3], 0xFFFF0000);
+    check_eq("sylvia: green widens to full green", fb[1 * 8 + 5], 0xFF00FF00);
+    check_eq("sylvia: blue widens to full blue", fb[1 * 8 + 6], 0xFF0000FF);
+    check_eq("sylvia: white on the second row", fb[2 * 8 + 3], 0xFFFFFFFF);
+    check("sylvia: the transparent key is skipped", fb[1 * 8 + 4] == 0xFF000000);
+    fb = [0xFF000000; 64];
+    syl::flush(fb[..], 8, 8);
+    check("sylvia: without PRESENT the queue empties at the flush", fb[1 * 8 + 3] == 0xFF000000);
+    // 加算合成、半透明
+    g_mmu.write8(0xEB7014, 0x80);
+    g_mmu.write8(0xEB702A, 1);
+    g_mmu.write8(0xEB7000, 0x08);
+    g_mmu.write8(0xEB7000, 0x40);                     // 確定
+    fb = [0xFF102030; 64];
+    syl::flush(fb[..], 8, 8);
+    let once = fb[1 * 8 + 3];
+    check("sylvia: additive blend at half alpha", once != 0xFF102030 && once != 0xFFFF0000);
+    fb = [0xFF102030; 64];
+    syl::flush(fb[..], 8, 8);
+    check("sylvia: the presented frame is drawn again", fb[1 * 8 + 3] == once);
+    var saved: u8[>..] = [];
+    syl::save_into(saved);
+    g_mmu.write8(0xEB7000, 0x10);
+    check("sylvia: clear all drops the slot", g_mmu.read8(0xEB702C) == 0 && !syl::in_use());
+    check("sylvia: a damaged state is refused", !syl::load_from(saved[..saved.len - 1], false));
+    check("sylvia: the state loads back", syl::load_from(saved[..], true));
+    fb = [0xFF102030; 64];
+    syl::flush(fb[..], 8, 8);
+    check("sylvia: the loaded state draws the same", fb[1 * 8 + 3] == once);
+    syl::reset();
+}
+
+// ch2 で RAM の $5000 から $ECC080 へワードを count 個送る (OCR の要求は 2 = 外部の要求)
+fn mercury_dma(count: u16) {
+    g_mmu.dmac.write(0xE84084, 0x08);    // DCR: 16 ビットのポート
+    g_mmu.dmac.write(0xE84085, 0x12);    // OCR: メモリから機器へ、ワード、外部の要求
+    g_mmu.dmac.write(0xE84086, 0x04);    // SCR: MAR だけ進める
+    g_mmu.dmac.write(0xE8408A, ((count >> 8) & 0xFF) as u8);
+    g_mmu.dmac.write(0xE8408B, (count & 0xFF) as u8);
+    g_mmu.dmac.write(0xE8408D, 0x00);
+    g_mmu.dmac.write(0xE8408E, 0x50);
+    g_mmu.dmac.write(0xE8408F, 0x00);
+    g_mmu.dmac.write(0xE84095, 0xEC);
+    g_mmu.dmac.write(0xE84096, 0xC0);
+    g_mmu.dmac.write(0xE84097, 0x80);
+    g_mmu.dmac.write(0xE84087, 0x80);    // CCR: 開始
+}
+
+fn mercury_fm(reg: u8, val: u8) {
+    g_mmu.write8(0xECC0C1, reg);
+    g_mmu.write8(0xECC0C3, val);
+}
+
+// X68030 のバス (m30_bus): バスエラー、拡張 RAM、閉じた TVRAM、ROM の写し、SASI / SCSI の空き。
+// ---- X68030 の内蔵 SCSI (SPC) ----
+
+fn spc_wr(s: Spc030&, reg: i32, v: u8) { spc::write(s, (0xE96021 + 2 * reg) as! u32, v); }
+fn spc_rd(s: Spc030&, reg: i32) -> u8 { return spc::read(s, (0xE96021 + 2 * reg) as! u32); }
+
+// 選んでからプログラム転送で CDB を送る。
+fn spc_command(s: Spc030&, cdb: const u8[:]) {
+    spc_wr(s, 11, 0x01);                          // TEMP: ID 0
+    spc_wr(s, 12, 0); spc_wr(s, 13, 2); spc_wr(s, 14, 0x58);
+    spc_wr(s, 2, 0x20);                           // Select
+    spc_wr(s, 4, 0xFF);
+    spc_wr(s, 8, 2);                              // 相: コマンド
+    spc_wr(s, 12, 0); spc_wr(s, 13, 0); spc_wr(s, 14, cdb.len as! u8);
+    spc_wr(s, 2, 0x84);                           // Transfer (プログラム転送)
+    for b in cdb { spc_wr(s, 10, b); }
+    spc_wr(s, 4, 0xFF);
+}
+
+fn spc_xfer(s: Spc030&, phase: u8, n: u32) {
+    spc_wr(s, 8, phase);
+    spc_wr(s, 12, (n >> 16) as! u8); spc_wr(s, 13, (n >> 8) as! u8); spc_wr(s, 14, n as! u8);
+    spc_wr(s, 2, 0x84);
+}
+
+// 状態とメッセージを受け取る。状態を返す。
+fn spc_finish(s: Spc030&) -> u8 {
+    spc_wr(s, 4, 0xFF);
+    spc_xfer(s, 3, 1);
+    let st = spc_rd(s, 10);
+    spc_wr(s, 4, 0xFF);
+    spc_xfer(s, 7, 1);
+    spc_rd(s, 10);
+    spc_wr(s, 4, 0xFF);
+    return st;
+}
+
+fn test_spc030() {
+    var none: u8[>..] = [];
+    var hdd: u8[>..] = [];
+    hdd.resize(4 * 512, 0);
+    for i in 512 { hdd[512 + i] = ((i * 7 + 3) & 255) as! u8; }
+    var ds = DiskState {};
+    disk::restore(ds, none[..], none[..], hdd[..]);
+    var s = Spc030 {};
+    spc_wr(s, 0, 7);                              // BDID
+    spc_wr(s, 1, 0x01);                           // 割り込みを許す
+
+    // いない ID を選ぶと TIMEOUT と割り込み
+    spc_wr(s, 11, 0x04);
+    spc_wr(s, 2, 0x20);
+    check("spc: selecting a missing target times out", (spc_rd(s, 4) & 0x04) != 0 && s.irq_pending);
+    s.irq_pending = false;
+    spc_wr(s, 4, 0xFF);
+    check("spc: clearing INTS drops the line", !s.irq_line && (spc_rd(s, 6) & 0x80) == 0);
+
+    // ID 0 を選ぶと Command Complete
+    spc_wr(s, 11, 0x01);
+    spc_wr(s, 2, 0x20);
+    check("spc: selecting the disk completes", spc_rd(s, 4) == 0x10 && s.irq_pending && (spc_rd(s, 5) & 0x08) != 0);
+    spc_wr(s, 2, 0x00);                           // Bus Release
+    spc_wr(s, 4, 0xFF);
+
+    // READ(6) LBA 1
+    spc_command(s, [0x08 as u8, 0, 0, 1, 1, 0]);
+    check("spc: READ(6) goes to data in", (spc_rd(s, 5) & 0x07) == 1);
+    spc_xfer(s, 1, 512);
+    var same = true;
+    for i in 512 { if spc_rd(s, 10) != ((i * 7 + 3) & 255) as! u8 { same = false; } }
+    check("spc: READ(6) reads the sector", same && (spc_rd(s, 4) & 0x10) != 0);
+    check("spc: READ(6) status good", spc_finish(s) == 0 && (spc_rd(s, 5) & 0x08) == 0);
+
+    // WRITE(10) LBA 2 をプログラム転送で
+    spc_command(s, [0x2A as u8, 0, 0, 0, 0, 2, 0, 0, 1, 0]);
+    spc_xfer(s, 0, 512);
+    for i in 512 { spc_wr(s, 10, (255 - (i & 255)) as! u8); }
+    check("spc: WRITE(10) status good", spc_finish(s) == 0);
+    check("spc: WRITE(10) reaches the image", disk::hdd_byte(1024) == 255 && disk::hdd_byte(1024 + 511) == 0 && disk::hdd_byte(1536) == 0);
+
+    // READ CAPACITY: 最後のブロックは 3
+    spc_command(s, [0x25 as u8, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    spc_xfer(s, 1, 8);
+    var cap: u8[8] = [0; 8];
+    for i in 8 { cap[i] = spc_rd(s, 10); }
+    check("spc: READ CAPACITY", cap[3] == 3 && cap[6] == 2 && spc_finish(s) == 0);
+
+    // 知らないコマンドは CHECK CONDITION、REQUEST SENSE で ILLEGAL REQUEST
+    spc_command(s, [0x3F as u8, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    check("spc: an unknown command checks", spc_finish(s) == 2);
+    spc_command(s, [0x03 as u8, 0, 0, 0, 18, 0]);
+    spc_xfer(s, 1, 18);
+    var sense: u8[18] = [0; 18];
+    for i in 18 { sense[i] = spc_rd(s, 10); }
+    check("spc: sense says illegal request", sense[0] == 0x70 && sense[2] == 0x05 && sense[12] == 0x20 && spc_finish(s) == 0);
+
+    // DMA 転送: DMAC が運べる間は dma_ready
+    spc_command(s, [0x08 as u8, 0, 0, 1, 1, 0]);
+    spc_wr(s, 8, 1);
+    spc_wr(s, 12, 0); spc_wr(s, 13, 2); spc_wr(s, 14, 0);
+    check("spc: not ready before the transfer", !spc::dma_ready(s));
+    spc_wr(s, 2, 0x80);                           // Transfer (DMA)
+    check("spc: ready during a DMA transfer", spc::dma_ready(s));
+    for i in 512 { spc_rd(s, 10); }
+    check("spc: not ready after the last byte", !spc::dma_ready(s) && (spc_rd(s, 4) & 0x10) != 0);
+    check("spc: DMA read status good", spc_finish(s) == 0);
+
+    // SCTL のリセット
+    spc_wr(s, 1, 0x80);
+    check("spc: reset clears INTS", spc_rd(s, 4) == 0 && (spc_rd(s, 5) & 0x08) == 0);
+    disk::hdd_eject();
+}
+
+fn test_m30_bus() {
+    fresh();
+    let m .= g_mmu;
+    m30::bus_clear_fault(m);
+    let limit = x68k_ram_limit() as! u32;
+    check("m30 bus: RAM reads back", { m30::bus_w32(m, 0x1000, 0x11223344); m30::bus_r32(m, 0x1000) == 0x11223344 });
+    m30::bus_r8(m, limit);
+    check("m30 bus: past the RAM size is a bus error", m30::bus_fault(m) && !m30::bus_fault_aerr(m) && m30::bus_fault_addr(m) == limit);
+    check_eq("m30 bus: after a failure, reads give 0", m30::bus_r32(m, 0x1000), 0);
+    m30::bus_clear_fault(m);
+    m30::bus_r8(m, 0xE9C001);
+    check("m30 bus: an I/O port is no bus error", !m30::bus_fault(m));
+
+    g_m30_ext_on = false;
+    m30::bus_w32(m, 0x01001000, 0x55667788);
+    check_eq("m30 bus: without --ext-mem, $01001000 is RAM $001000", m30::bus_r32(m, 0x1000), 0x55667788);
+    g_m30_ext_on = true;
+    m30::bus_w32(m, 0x01001000, 0x99AABBCC);
+    check("m30 bus: --ext-mem has its own RAM at $01000000", m30::bus_r32(m, 0x01001000) == 0x99AABBCC && m30::bus_r32(m, 0x1000) == 0x55667788);
+    g_m30_ext_on = false;
+
+    m.crtc_regs[CRTC_R21_LO] = 0;
+    m30::bus_w16(m, 0xE00000, 0x1234);
+    check("m30 bus: closed TVRAM drops the write without a fault", !m30::bus_fault(m) && m.tvram[0] == 0 && m30::bus_r16(m, 0xE00000) == 0);
+    m.crtc_regs[CRTC_R21_LO] = 0xF0;
+    m30::bus_w16(m, 0xE00000, 0x1234);
+    check_eq("m30 bus: open TVRAM takes the write", m30::bus_r16(m, 0xE00000), 0x1234);
+    m.crtc_regs[CRTC_R21_LO] = 0;
+    m30::bus_w8(m, 0xCBC, 0x10);
+    m30::bus_r8(m, 0xE00000);
+    check("m30 bus: closed TVRAM during the IPL text setup is an address error", m30::bus_fault_aerr(m) && m30::bus_fault_addr(m) == 0xE00000);
+    m30::bus_clear_fault(m);
+    m30::bus_w8(m, 0xCBC, 0);
+
+    var mirror_ok = true;
+    for k: u32 in 64 { if m30::bus_r8(m, 0xFA0000 + k) != x68k_ipl_read(0x10000 + (k as! i32)) { mirror_ok = false; } }
+    check("m30 bus: $FA0000 mirrors the IPL ROM at $FF0000", mirror_ok);
+    m.machine030 = true;
+    check("m30 bus: no SASI at $E96000", m30::bus_r8(m, 0xE96001) == 0 && m30::bus_r8(m, 0xE96003) == 0xFF);
+    check("m30 bus: the SCSI controller answers at $E96021", m30::bus_r8(m, 0xE96021) == 0x80 && m30::bus_r8(m, 0xE9602B) == 0 && m30::bus_r8(m, 0xE96020) == 0);
+    m.machine030 = false;
+    check_eq("m30 bus: no external SCSI ROM", m30::bus_r8(m, 0xEA0044), 0xFF);
+    check("m30 bus: the CPU type port reads $DC", { m.sysport_cputype = 0xDC; m30::bus_r8(m, 0xE8E00B) == 0xDC });
+    m.sysport_cputype = 0xFF;
+}
+
+// 68040 (--cpu 68040) の FPU: Musashi の FPU と同じ動き。細かな照合は tools/m30 の照合プログラムで行う。
+fn test_m40_fpu() {
+    fresh();
+    let m .= g_mmu;
+    m30::bus_clear_fault(m);
+    m30::select_cpu(true);
+    var c = Cpu30 {};
+    c.sr = 0x2700;
+    c.a[7] = 0x8000;
+    c.pc = 0x2000;
+    c.a[0] = 0x3000;
+    // FMOVECR #$32 (1.0),FP0 / FADD.X FP0,FP0 / FMOVE.L FP0,D0 / FSQRT.X FP0,FP1 / FMOVE.P FP0,(A0){#2} / FBEQ.W
+    let code: u32[] = [0xF200, 0x5C32, 0xF200, 0x0022, 0xF200, 0x6000, 0xF200, 0x0084, 0xF210, 0x6C02, 0xF281, 0x0010];
+    for i in code.len { m30::bus_w16(m, 0x2000 + 2 * (i as! u32), code[i]); }
+    for i in 3 { m30::step(c, m); }
+    check_eq("m40 fpu: 1.0 + 1.0 stored as a long is 2", c.d[0], 2);
+    m30::step(c, m);
+    check("m40 fpu: FSQRT of 2.0 is the extended sqrt(2)", c.fp_hi[1] == 0x3FFF && c.fp_lo[1] == 0xB504F333F9DE6484);
+    m30::step(c, m);
+    check("m40 fpu: FMOVE.P writes 2.E+00 as packed decimal",
+        m30::bus_r32(m, 0x3000) == 0x00000002 && m30::bus_r32(m, 0x3004) == 0 && m30::bus_r32(m, 0x3008) == 0);
+    let pc = c.pc;
+    m30::step(c, m);
+    check_eq("m40 fpu: FBEQ is not taken for a nonzero result", c.pc, pc + 4);
+    c.pc = 0x2000;
+    m30::bus_w16(m, 0x2000, 0xF000);   // 68040 に PMOVE はない: F ライン例外
+    m30::bus_w32(m, 0x2C, 0x4000);
+    m30::step(c, m);
+    check_eq("m40 fpu: an unhandled coprocessor op takes the F-line vector", c.pc, 0x4000);
+    m30::select_cpu(false);
+}
+
+fn test_mercury() {
+    fresh();
+    mcry::set_enabled(false);
+    mcry::power_on();
+    check("mercury: absent by default ($ECC0A1 is a bus error)", g_mmu.bus_error8(0xECC0A1, false));
+    mercury_dma(2);
+    dmabus::exec_ch2(g_mmu);
+    check_eq("mercury: absent, ch2 waits for the request", g_mmu.dmac.ch[2].mtc, 2);
+
+    fresh();
+    mcry::set_enabled(true);
+    mcry::power_on();
+    check("mercury: present, $ECC000-$ECDFFF answers", !g_mmu.bus_error8(0xECC0A1, false) && !g_mmu.bus_error8(0xECDFFF, true)
+        && g_mmu.bus_error8(0xECE000, false));
+    check_eq("mercury: the status port looks idle", g_mmu.read8(0xECC0A1), 0x0F);
+    g_mmu.write8(0xECC0B1, 0x40);
+    check_eq("mercury: the vector reads back", g_mmu.read8(0xECC0B1), 0x40);
+    check_eq("mercury: YMF288 status starts clear", g_mmu.read8(0xECC0C1), 0);
+    g_mmu.write8(0xECC0C1, 0xFF);
+    check_eq("mercury: YMF288 reports OPNA mode before $20", g_mmu.read8(0xECC0C3), 1);
+    let a = g_mmu.read8(0xECC090);
+    let b = g_mmu.read8(0xECC090);
+    check("mercury: $ECC090 alternates the left / right bit", (a ^ b) == 0x08);
+    let c0 = g_mmu.dmac.read(0xE84080) & 1;
+    let c1 = g_mmu.dmac.read(0xE84080) & 1;
+    check("mercury: ch2 CSR bit0 toggles while idle", c0 != c1);
+
+    // モノラル、22.05 kHz: 1 語で 44.1 kHz の 2 サンプルになる
+    g_mmu.write8(0xECC091, 0x0C);
+    g_mmu.write16(0xECC080, 0x4000);
+    var buf: i16[8] = [0; 8];
+    for i in 4 { mcry::pcm_add(buf[..], i); }
+    check("mercury: a mono word plays twice at the default volume", buf[0] == 9741 && buf[1] == 9741 && buf[2] == 9741 && buf[3] == 9741);
+    check("mercury: the last value holds after the data runs out", buf[4] == 9741 && buf[7] == 9741);
+
+    // DMA ch2 (外部の要求): Mercury Unit があれば残りを一度に送る
+    x68k_ram_write16(0x5000, 0xD120);
+    x68k_ram_write16(0x5002, 0xD120);
+    x68k_ram_write16(0x5004, 0x1000);
+    mercury_dma(3);
+    dmabus::exec_ch2(g_mmu);
+    check("mercury: ch2 sends the whole block at once", g_mmu.dmac.ch[2].mtc == 0 && (g_mmu.dmac.ch[2].csr & 0x80) != 0);
+    check_eq("mercury: three words queue six samples", mcry::pending_count() as u32, 6);
+    var saved: u8[>..] = [];
+    mcry::save_into(saved);
+    buf = [0; 8];
+    for i in 4 { mcry::pcm_add(buf[..], i); }
+    check("mercury: a negative word", buf[0] == -7135 && buf[3] == -7135);
+    check("mercury: the state loads back", mcry::load_from(saved[..], true) && mcry::pending_count() == 6);
+    buf = [0; 8];
+    for i in 4 { mcry::pcm_add(buf[..], i); }
+    check("mercury: the loaded queue plays the same", buf[0] == -7135);
+    mcry::set_enabled(false);
+    check("mercury: a state with the unit does not load without it", !mcry::load_from(saved[..], false));
+    mcry::set_enabled(true);
+
+    // YMF288 のタイマ A で割り込み (レベル 4)
+    mercury_fm(0x24, 0xFF);
+    mercury_fm(0x25, 0x03);
+    mercury_fm(0x27, 0x05);
+    check("mercury: no interrupt before the timer runs out", !mcry::irq_pending());
+    for _ in 4 { mcry::timer(635); }
+    check("mercury: timer A raises the interrupt", mcry::irq_pending());
+    check_eq("mercury: the interrupt uses the written vector", mcry::ack_irq() as u32, 0x40);
+    check_eq("mercury: the timer A flag shows in the status", g_mmu.read8(0xECC0C1), 1);
+    mcry::set_enabled(false);
+    mcry::power_on();
+}
+
 fn main() {
     test_flag_helpers();
     test_conditions();
@@ -1229,6 +1683,13 @@ fn main() {
     test_output();
     test_config();
     test_ahead_pace();
+    test_breakpoints();
+    test_sylvia();
+    test_olivia();
+    test_mercury();
+    test_m30_bus();
+    test_m40_fpu();
+    test_spc030();
     print(g_checks - g_failures, " / ", g_checks, " checks passed");
     if g_failures > 0 { exit(1); }
 }

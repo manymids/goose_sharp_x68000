@@ -4,6 +4,7 @@
 
 import std;
 import os;
+import math;
 namespace output;
 
 let ::CAPTURE_RATE = 44100;
@@ -56,7 +57,124 @@ fn bmp_bytes(px: const u32[:], w: i32, h: i32, out: u8[>..]&) {
 }
 
 // ---------------------------------------------------------------
-// PNG: RGB 8 ビット。zlib は圧縮しないブロックだけで組む
+// deflate (RFC 1951): 固定ハフマン符号の 1 ブロック。LZ77 の一致は 3 バイトのハッシュの鎖で探す。
+// 画面はほとんどが同じ色の並びなので、これだけで圧縮しない場合の数十分の一になる。
+// ---------------------------------------------------------------
+
+let DEFLATE_WINDOW = 32768;
+let DEFLATE_HASH = 65536;
+let DEFLATE_CHAIN = 32;     // 1 つの位置で比べる候補の数の上限
+let DEFLATE_MAX_MATCH = 258;
+let LEN_BASE: i32[29] = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
+let LEN_EXTRA: i32[29] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0];
+let DIST_BASE: i32[30] = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073,
+    4097, 6145, 8193, 12289, 16385, 24577];
+let DIST_EXTRA: i32[30] = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13];
+
+// 下位ビットから詰めていくビット列
+struct BitWriter {
+    acc: u64 = 0,
+    count: u64 = 0,
+}
+
+fn put_bits(out: u8[>..]&, b: BitWriter&, value: u32, count: i32) {
+    b.acc |= (value as u64) << b.count;
+    b.count += count as u64;
+    while b.count >= 8 {
+        out.push((b.acc & 0xFF) as u8);
+        b.acc >>= 8;
+        b.count -= 8;
+    }
+}
+
+// ハフマン符号は上位ビットから送るので、ビットの順を逆にして詰める
+fn put_code(out: u8[>..]&, b: BitWriter&, code: u32, len: i32) {
+    var r: u32 = 0;
+    for i in len { r = (r << 1) | ((code >> (i as u32)) & 1); }
+    put_bits(out, b, r, len);
+}
+
+// 固定ハフマン符号の文字・長さの記号 (0-287)
+fn put_symbol(out: u8[>..]&, b: BitWriter&, sym: i32) {
+    if sym < 144 { put_code(out, b, (0x30 + sym) as u32, 8); }
+    else if sym < 256 { put_code(out, b, (0x190 + sym - 144) as u32, 9); }
+    else if sym < 280 { put_code(out, b, (sym - 256) as u32, 7); }
+    else { put_code(out, b, (0xC0 + sym - 280) as u32, 8); }
+}
+
+fn put_match(out: u8[>..]&, b: BitWriter&, len: i32, dist: i32) {
+    var li: i32 = 28;
+    while LEN_BASE[li] > len { li -= 1; }
+    put_symbol(out, b, 257 + li);
+    if LEN_EXTRA[li] > 0 { put_bits(out, b, (len - LEN_BASE[li]) as u32, LEN_EXTRA[li]); }
+    var di: i32 = 29;
+    while DIST_BASE[di] > dist { di -= 1; }
+    put_code(out, b, di as u32, 5);
+    if DIST_EXTRA[di] > 0 { put_bits(out, b, (dist - DIST_BASE[di]) as u32, DIST_EXTRA[di]); }
+}
+
+fn hash3(data: const u8[:], at: i64) -> i64 {
+    let b0: u32 = data[at];
+    let b1: u32 = data[at + 1];
+    let b2: u32 = data[at + 2];
+    let v: u32 = (b0 << 16) | (b1 << 8) | b2;
+    return (v * 2654435761) >> 16;
+}
+
+// data を deflate の 1 ブロックにして out に足す。
+fn deflate(data: const u8[:], out: u8[>..]&) {
+    var head: i32[DEFLATE_HASH] = [-1; DEFLATE_HASH];
+    var prev: i32[DEFLATE_WINDOW] = [-1; DEFLATE_WINDOW];
+    var b = BitWriter {};
+    put_bits(out, b, 1, 1);   // 最後のブロック
+    put_bits(out, b, 1, 2);   // 固定ハフマン符号
+    let n = data.len;
+    var pos: i64 = 0;
+    // pos までの位置をハッシュの鎖に入れる
+    fn insert(at: i64) {
+        if at + 2 < n {
+            let h = hash3(data, at);
+            prev[at % DEFLATE_WINDOW] = head[h];
+            head[h] = at as i32;
+        }
+    }
+    while pos < n {
+        var best_len: i64 = 0;
+        var best_dist: i64 = 0;
+        if pos + 2 < n {
+            let limit = min(n - pos, DEFLATE_MAX_MATCH);
+            var cand: i64 = head[hash3(data, pos)];
+            var tries = 0;
+            while cand >= 0 && cand < pos && pos - cand <= DEFLATE_WINDOW && tries < DEFLATE_CHAIN {
+                var l: i64 = 0;
+                while l < limit && data[cand + l] == data[pos + l] { l += 1; }
+                if l > best_len {
+                    best_len = l;
+                    best_dist = pos - cand;
+                    if l == limit { break; }
+                }
+                let next: i64 = prev[cand % DEFLATE_WINDOW];
+                if next >= cand { break; }
+                cand = next;
+                tries += 1;
+            }
+        }
+        if best_len >= 3 {
+            put_match(out, b, best_len as i32, best_dist as i32);
+            for k in best_len { insert(pos + k); }
+            pos += best_len;
+        } else {
+            put_symbol(out, b, data[pos]);
+            insert(pos);
+            pos += 1;
+        }
+    }
+    put_symbol(out, b, 256);
+    if b.count > 0 { out.push((b.acc & 0xFF) as u8); }
+}
+
+// ---------------------------------------------------------------
+// PNG: RGB 8 ビット。zlib の中身は上の deflate
 // ---------------------------------------------------------------
 
 fn crc_update(c: u32, data: const u8[:]) -> u32 {
@@ -90,20 +208,12 @@ fn png_bytes(px: const u32[:], w: i32, h: i32, out: u8[>..]&) {
     var z: u8[>..] = [];
     z.push(0x78);
     z.push(0x01);
+    deflate(raw[..], z);
     var s1: u32 = 1;
     var s2: u32 = 0;
-    var pos: i64 = 0;
-    while pos < raw.len {
-        let chunk = min(raw.len - pos, 65535);
-        z.push(if pos + chunk == raw.len { 1 } else { 0 });   // 最後のブロックなら 1
-        put16(z, chunk as u32);
-        put16(z, (~(chunk as u32)) & 0xFFFF);
-        z.append(raw[pos..pos + chunk]);
-        for b in raw[pos..pos + chunk] {
-            s1 = (s1 + b) % 65521;
-            s2 = (s2 + s1) % 65521;
-        }
-        pos += chunk;
+    for b in raw {
+        s1 = (s1 + b) % 65521;
+        s2 = (s2 + s1) % 65521;
     }
     put32_be(z, (s2 << 16) | s1);   // Adler-32
 
@@ -129,7 +239,13 @@ fn is_png_path(path: const u8[:]) -> bool {
 
 // w x h の画素を path に書く。名前が .png で終わっていれば PNG、それ以外は BMP。
 fn save_image(path: const u8[:], px: const u32[:], w: i32, h: i32) -> bool {
-    if path.len == 0 || w <= 0 || h <= 0 || w > 768 || h > 512 || w * h > px.len { return false; }
+    if w > 768 || h > 512 { return false; }
+    return save_pixels(path, px, w, h);
+}
+
+// save_image と同じだが、大きさの上限がない (拡大したスクリーンショット)。
+fn save_pixels(path: const u8[:], px: const u32[:], w: i32, h: i32) -> bool {
+    if path.len == 0 || w <= 0 || h <= 0 || w * h > px.len { return false; }
     var bytes: u8[>..] = [];
     if is_png_path(path) { png_bytes(px, w, h, bytes); } else { bmp_bytes(px, w, h, bytes); }
     return write_file(path, bytes);
@@ -184,6 +300,24 @@ fn wav_bytes(samples: const i16[:], out: u8[>..]&) {
     out.append("data");
     put32(out, data);
     for s in samples { put16(out, s as! u16); }
+}
+
+// 止めたあとの録音の二乗平均の平方根 (左右の全サンプル)。
+fn captured_rms() -> f64 {
+    let n = g_capture.frames * 2;
+    if n == 0 { return 0.0; }
+    var sum: f64 = 0.0;
+    for s in g_capture_buf[..n] {
+        let v: f64 = s;
+        sum += v * v;
+    }
+    let count: f64 = n;
+    return sqrt(sum / count);
+}
+
+// 止めたあとの録音を WAV のバイト列にする。
+fn captured_wav(out: u8[>..]&) {
+    wav_bytes(g_capture_buf[..g_capture.frames * 2], out);
 }
 
 // 録音を止める。path が空でなければ WAV に書く。

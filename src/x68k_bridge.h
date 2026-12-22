@@ -70,6 +70,10 @@ int c_host_list_dir(X68kByteView path, char *out, int cap);
 // Hardware Memory Buffer management
 int x68k_mem_init(X68kByteView sys_dir);
 int c_mem_set_ram_mb(int32_t mb);
+void c_set_machine030(int on);
+int c_mem_switch_machine(int on030);
+void c_set_cpu_choice(int choice, int rom30_ok, int switchable);
+int c_take_cpu_request(void);
 int32_t c_ram_size(void);
 void c_ram_limit_bind(int32_t *slot);
 void c_ram_bind(uint8_t *ram);

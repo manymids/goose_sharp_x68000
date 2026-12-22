@@ -18,13 +18,28 @@ import .x68k_output;
 import .x68k_ram;
 import .x68k_rom;
 import .x68k_session_types;
+import .x68k_break;
+import .x68k_sylvia;
+import .x68k_olivia;
+import .x68k_mercury;
+import .m30_cpu;
+import .m30_ops;
+import .m30_tables;
+import .m30_mmu;
+import .m30_bus;
 namespace emu;
+
+// X68030 (--cpu 68030): CPU は 68030 (m30_cpu)、ROM と機器は X68030 のもの。
+var ::g_machine030: bool = false;
+// --cpu 68040: X68030 の機械で CPU を 68040 (FPU 付き) にする。システムポートは X68030 のまま ($DC)。
+var ::g_mpu040: bool = false;
 
 
 struct X68kEmulator {
     session: X68kSession = X68kSession {},
     binding_epoch: u64 = 0,
-    cpu: M68kCPU = M68kCPU {},
+    cpu: M68kCPU = M68kCPU {},   // 68000。X68030 のときは cpu30 の写し (デバッガが見る)
+    cpu30: Cpu30 = Cpu30 {},     // X68030 の 68030
     mmu: M68kMMU = M68kMMU {},
     ppu: X68kPPU = X68kPPU {},
     total_frames: i64 = 0,
@@ -32,9 +47,20 @@ struct X68kEmulator {
     is_paused: bool = false,
     clock_mhz: i32 = 10,
     clk_used: i32 = 0,
-    break_armed: bool = false,
-    break_pc: u32 = 0,
-    hit_break: bool = false,
+    // ブレークポイント (表は x68k_break)。break_stop のときだけ止まる (arcl_run の until_break、先読み)。
+    break_stop: bool = false,
+    hit_break: bool = false,      // 止まった。当たったものは g_break_hit
+    break_skip: bool = false,     // 実行のブレークポイントで止まった命令から続けるので、そこでは 1 回だけ見ない
+    break_skip_pc: u32 = 0,
+    // フレームの途中で止まったときの続き。次の run_frame はここから進める。
+    mid_frame: bool = false,
+    mf_vline: i32 = 0,
+    mf_clk_count: i32 = 0,
+    mf_line_started: bool = false,
+    mf_clk_total: i32 = 0,
+    mf_vline_total: i32 = 0,
+    mf_frame_len10: i32 = 0,
+    mf_is_31k: bool = false,
     // 直前のフレームで作った音 (右、左の順に交互)。ホストへは session が渡す
     audio: i16[AUDIO_FRAME_MAX * 2] = [0; AUDIO_FRAME_MAX * 2],
     audio_samples: i32 = 0,
@@ -53,6 +79,7 @@ fn active(emu: X68kEmulator&) -> bool {
 }
 
 fn init(emu: X68kEmulator&) {
+    m30::select_cpu(g_machine030 && g_mpu040);
     emu.session = X68kSession {};
     assert(emu.bind());
     emu.mmu.fm.power_on();
@@ -65,6 +92,9 @@ fn reset(emu: X68kEmulator&) {
     // 機械のリセットは資源を確保せず、ファイルを読み直さず、ビューも結び直さない。
     emu.cpu = M68kCPU {};
     emu.mmu.init();
+    syl::reset();
+    n3d::reset();
+    mcry::power_on();
     x68k_sram_set_write_enable(0);
     c_machine_reset_devices();
     emu.mmu.fm.machine_reset();
@@ -85,22 +115,112 @@ fn reset(emu: X68kEmulator&) {
     emu.cpu.sr = 0x2700;
     emu.cpu.halted = false;
     emu.mmu.sasi.reset();
+    if g_machine030 { emu.reset030(); }
 
     emu.total_frames = 0;
     emu.total_cycles = 0;
     emu.clk_used = 0;
     emu.clock_mhz = c_get_cpu_mhz();
     emu.hit_break = false;
+    emu.break_skip = false;
+    emu.mid_frame = false;
     emu.is_paused = true;
     emu.session.keys = [false; 128];
     emu.session.speed_live = false;
     emu.session.speed_have = false;
 }
 
+// X68030 のリセット。arcl と同じく、IPL ROM の $FF0000 のベクタを使い、そこが ROM の外を指していれば
+// $FC0000 (ROM30)、$FE0000 の順にベクタを探す。VBR は 0、TVRAM は閉じ、リセット直後の重ね合わせはない。
+fn reset030(emu: X68kEmulator&) {
+    emu.cpu30 = Cpu30 {};
+    m30::g_pm = m30::Pmmu30 {};
+    m30::bus_clear_fault(emu.mmu);
+    emu.mmu.reset_overlay = false;
+    emu.mmu.sysport_cputype = 0xDC; // 68030、25 MHz
+    emu.mmu.machine030 = true;
+    emu.mmu.fdc.force_ready = true; // arcl の X68030 のリセットと同じ
+    m30::rom30_on_reset();
+    var sp = emu.mmu.read32(0x00FF0000);
+    var pc = emu.mmu.read32(0x00FF0004);
+    for base in [0x00FC0000 as u32, 0x00FE0000] {
+        if (pc & 0xFFFFFF) >= 0xFC0000 { break; }
+        let sp2 = m30::bus_r32(emu.mmu, base);
+        let pc2 = m30::bus_r32(emu.mmu, base + 4);
+        if (pc2 & 0xFFFFFF) >= 0xFC0000 { sp = sp2; pc = pc2; }
+    }
+    let c .= emu.cpu30;
+    c.sr = 0x2700;
+    c.a[7] = sp;
+    c.pc = pc;
+    emu.sync_view();
+}
+
+// 68030 のレジスタをデバッガが見る 68000 の形 (emu.cpu) へ写す。
+fn sync_view(emu: X68kEmulator&) {
+    guard g_machine030 else { return; }
+    let c .= emu.cpu30;
+    let v .= emu.cpu;
+    v.d = c.d;
+    v.a = c.a;
+    v.pc = c.pc;
+    v.sr = (c.sr & 0xFFFF) as! u16;
+    v.usp = m30::usp(c);
+    v.ssp = if (c.sr & M30_SR_M) != 0 { m30::msp(c) } else { m30::isp(c) };
+    v.halted = c.halted || c.stopped;
+}
+
+// デバッガが emu.cpu に書いたレジスタを 68030 へ戻す。SR の M と T0 は 68030 の値を残す。
+fn commit_view(emu: X68kEmulator&) {
+    guard g_machine030 else { return; }
+    let c .= emu.cpu30;
+    let v .= emu.cpu;
+    var ns = (v.sr as u32) & 0xA71F;
+    if (ns & M30_SR_S) != 0 { ns |= c.sr & 0x5000; }
+    c.d = v.d;
+    c.a = v.a;
+    c.pc = v.pc;
+    c.sr = ns;
+    if (ns & M30_SR_S) != 0 { c.sp[0] = v.usp; }
+    else { c.sp[if (ns & M30_SR_M) != 0 { 2 } else { 1 }] = v.ssp; }
+}
+
+// 今の PC (68030 なら cpu30 のもの)。
+fn pc_now(emu: X68kEmulator&) -> u32 {
+    return if g_machine030 { emu.cpu30.pc } else { emu.cpu.pc };
+}
+
+fn int_mask_now(emu: X68kEmulator&) -> i32 {
+    if g_machine030 { return ((emu.cpu30.sr >> 8) & 7) as! i32; }
+    return emu.cpu.int_mask();
+}
+
+// 割り込みを受け付ける。68030 は例外の処理にかかったサイクルを返す (68000 は 0)。
+fn cpu_interrupt(emu: X68kEmulator&, level: i32, vector: i32) -> i32 {
+    if g_machine030 { return m30::interrupt(emu.cpu30, emu.mmu, level, vector); }
+    m68k::interrupt(emu.cpu, emu.mmu, level, vector);
+    return 0;
+}
+
+// デバッガ用の読み出し (X68030 では ROM30 と拡張 RAM も見える)。
+fn peek8(emu: X68kEmulator&, addr: u32) -> u8 {
+    if g_machine030 { return m30::peek8(emu.mmu, addr); }
+    return emu.mmu.peek8(addr);
+}
+
+// デバッガ用の書き込み (X68030 では拡張 RAM にも書ける)。
+fn poke8(emu: X68kEmulator&, addr: u32, val: u8) {
+    if g_machine030 { m30::poke8(emu.mmu, addr, val); return; }
+    emu.mmu.write8(addr, val);
+}
+
 // 1命令ステップ実行
 fn step(emu: X68kEmulator&) -> i32 {
     assert(emu.active());
-    return emu.step_core();
+    emu.commit_view();
+    let cycles = emu.step_core();
+    emu.sync_view();
+    return cycles;
 }
 
 // 結び付けの確認はフレームのループで 1 回だけ行い、この命令ごとの経路ではしない。
@@ -111,7 +231,26 @@ fn step_core(emu: X68kEmulator&) -> i32 {
         dmabus::pump_sasi(emu.mmu);
         dmabus::exec_ch2(emu.mmu);
     }
-    let cycles = m68k::step(emu.cpu, emu.mmu);
+    var cycles: i32 = 0;
+    if g_machine030 {
+        emu.mmu.inst_pc = emu.cpu30.pc;
+        cycles = m30::step(emu.cpu30, emu.mmu);
+    } else {
+        cycles = m68k::step(emu.cpu, emu.mmu);
+    }
+    emu.advance_clock(cycles);
+    if interrupt_waiting(emu) {
+        let extra = take_interrupt(emu);
+        if extra > 0 {
+            emu.advance_clock(extra);
+            cycles += extra;
+        }
+    }
+    return cycles;
+}
+
+// CPU が使ったサイクルだけ時間を進める。
+fn advance_clock(emu: X68kEmulator&, cycles: i32) {
     emu.total_cycles += cycles;
     emu.mmu.mfp.line_cycles += cycles;
 
@@ -124,34 +263,40 @@ fn step_core(emu: X68kEmulator&) -> i32 {
         emu.mmu.mfp.step_timers(usedclk);
         emu.mmu.rtc.now += usedclk; // 0.1 us
     }
-
-    if interrupt_waiting(emu) { take_interrupt(emu); }
-    return cycles;
 }
 
 // 割り込みの要求がどこかに出ているか。ほとんどの命令ではどれも出ていないので、
 // 下の take_interrupt の個々の判定を省ける。
 fn interrupt_waiting(emu: X68kEmulator&) -> bool {
     return emu.mmu.mfp.has_pending_int() || emu.mmu.dmac.int_pending || emu.mmu.dmac.adpcm_vec >= 0
-        || (emu.mmu.ioc_int_stat & 0x80) != 0 || emu.mmu.sasi_irq || g_disk.media_pending || emu.mmu.scc.irq;
+        || (emu.mmu.ioc_int_stat & 0x80) != 0 || emu.mmu.sasi_irq || g_disk.media_pending || emu.mmu.scc.irq
+        || mcry::g_mcry.fm.irq // Mercury Unit がないときは立たない
+        || emu.mmu.spc.irq_pending; // X68030 の内蔵 SCSI
 }
 
 // 要求の出ている割り込みを、CPU のマスクが許せば受け付ける。
-fn take_interrupt(emu: X68kEmulator&) {
+fn take_interrupt(emu: X68kEmulator&) -> i32 {
+    var used: i32 = 0;
     // MFP 割り込みチェック (Level 6)
     if emu.mmu.mfp.has_pending_int() {
-        if emu.cpu.int_mask() < 6 {
+        if emu.int_mask_now() < 6 {
             let vect = emu.mmu.mfp.ack_interrupt();
             if vect >= 0 {
-                m68k::interrupt(emu.cpu, emu.mmu, 6, vect);
+                used += emu.cpu_interrupt(6, vect);
             }
         }
     }
 
     // SCC (マウス) 割り込み (Level 5)
-    if emu.mmu.scc.irq && emu.cpu.int_mask() < SCC_IRQ_LEVEL {
+    if emu.mmu.scc.irq && emu.int_mask_now() < SCC_IRQ_LEVEL {
         let vect = emu.mmu.scc.ack();
-        if vect >= 0 { m68k::interrupt(emu.cpu, emu.mmu, SCC_IRQ_LEVEL, vect); }
+        if vect >= 0 { used += emu.cpu_interrupt(SCC_IRQ_LEVEL, vect); }
+    }
+
+    // Mercury Unit の FM 音源 (Level 4)。ベクタは $ECC0B1 に書かれた値
+    if mcry::irq_pending() && emu.int_mask_now() < mcry::IRQ_LEVEL {
+        let vect = mcry::ack_irq();
+        used += emu.cpu_interrupt(mcry::IRQ_LEVEL, vect);
     }
 
     // DMAC 割り込み (Level 3)。ch0–2 が先で、なければ ch3 (ADPCM)。
@@ -161,41 +306,48 @@ fn take_interrupt(emu: X68kEmulator&) {
         dma_vec = emu.mmu.dmac.adpcm_vec;
     }
     if dma_vec >= 0 {
-        if emu.cpu.int_mask() < 3 {
+        if emu.int_mask_now() < 3 {
             if goose_dma { emu.mmu.dmac.ack_irq(); } else { emu.mmu.dmac.adpcm_vec = -1; }
-            m68k::interrupt(emu.cpu, emu.mmu, 3, dma_vec);
+            used += emu.cpu_interrupt(3, dma_vec);
         }
     }
 
     // IOC 割り込みチェック (Level 1)。FDC は bit7 かつ bit2、ベクタはそのまま。
     var took_level1 = false;
     if (emu.mmu.ioc_int_stat & 0x80) != 0 && (emu.mmu.ioc_int_stat & 0x04) != 0 {
-        if emu.cpu.int_mask() < 1 {
+        if emu.int_mask_now() < 1 {
             let vect: i32 = emu.mmu.ioc_int_vect;
             emu.mmu.ioc_int_stat &= 0x7F;
             if vect > 0 {
-                m68k::interrupt(emu.cpu, emu.mmu, 1, vect);
+                used += emu.cpu_interrupt(1, vect);
                 took_level1 = true;
             }
         }
     }
     // SASI。px68k はステータス相に入ったアクセスで bit4 を立て、許可 bit3 のときベクタは +2。
     if !took_level1 && emu.mmu.sasi_irq && (emu.mmu.ioc_int_stat & 8) != 0 {
-        if emu.cpu.int_mask() < 1 {
+        if emu.int_mask_now() < 1 {
             emu.mmu.sasi_irq = false;
             let vect = (emu.mmu.ioc_int_vect as i32) + 2;
-            m68k::interrupt(emu.cpu, emu.mmu, 1, vect);
+            used += emu.cpu_interrupt(1, vect);
             took_level1 = true;
         }
     }
     // FDD 挿抜。px68k は bit1 が立っているときだけ要求し、ベクタは +1。
     if !took_level1 && g_disk.media_pending {
-        if emu.cpu.int_mask() < 1 {
+        if emu.int_mask_now() < 1 {
             g_disk.media_pending = false;
             let vect = (emu.mmu.ioc_int_vect as i32) + 1;
-            m68k::interrupt(emu.cpu, emu.mmu, 1, vect);
+            used += emu.cpu_interrupt(1, vect);
+            took_level1 = true;
         }
     }
+    // X68030 の内蔵 SCSI (SPC)。レベル 1、ベクタは $6C 固定。
+    if !took_level1 && emu.mmu.spc.irq_pending && emu.int_mask_now() < SPC_IRQ_LEVEL {
+        emu.mmu.spc.irq_pending = false;
+        used += emu.cpu_interrupt(SPC_IRQ_LEVEL, SPC_IRQ_VECTOR);
+    }
+    return used;
 }
 
 // 1 フレームのライン数: R04 + 1。
@@ -285,6 +437,7 @@ fn line_end(emu: X68kEmulator&, vline: i32, vline_total: i32, clk_line: i32) {
     // 音源を 1 ライン分進める。ADPCM は、たまっているデータが尽きる頃合いで DMA に次を運ばせる。
     for _ in emu.mmu.adpcm.pre_update(clk_line) { dmabus::exec_adpcm(emu.mmu); }
     emu.mmu.fm.count2(clk_line as u32);
+    mcry::timer(clk_line as u32);
     if emu.mmu.fm.irq {
         emu.mmu.fm.irq = false;
         emu.mmu.mfp.trigger_int(MFP_IRQ_OPM);
@@ -336,6 +489,17 @@ fn mix_audio(emu: X68kEmulator&, samples: i32) {
     }
     emu.mmu.adpcm.note_backlog();
     emu.mmu.fm.mix(buf[..count * 2]);
+    if mcry::enabled() {
+        // Mercury Unit: FM 音源を足し、PCM を 1 サンプルずつ足す。PCM がなくなれば DMA に運ばせる
+        mcry::mix_fm(buf[..count * 2]);
+        for i in count {
+            if mcry::pcm_empty() {
+                dmabus::exec_ch2(emu.mmu);
+                dmabus::exec_ch2(emu.mmu);
+            }
+            mcry::pcm_add(buf[..count * 2], i);
+        }
+    }
     emu.audio_samples = count;
 }
 
@@ -353,42 +517,93 @@ fn present(emu: X68kEmulator&) {
 
 // 1 フレーム分進める (px68k WinX68k_Exec と同じ走査線単位の進め方)。
 // ホストの状態には触らない (画面の大きさ、フレームバッファ、音は emu の中に置くだけ)。
-// ブレークポイントに当たったら、フレームの途中でも hit_break を立てて戻る。
+// emu.break_stop のときにブレークポイントに当たったら、フレームの途中でも hit_break を立てて戻る。
+// そのときは走査線と使ったクロックを emu に残し、次の呼び出しはフレームの続きから進める。
 fn run_frame(emu: X68kEmulator&) {
     assert(emu.active());
-    // bit4 が立っているのは 31kHz（px68k VID_MODE = MODE_HIGH）。サイクル予算の数値はそのまま。
-    let is_31k = (emu.mmu.crtc_regs[CRTC_R20_LO] & 0x10) != 0;
-    // 1 フレームの長さ (0.1 us 単位 = 10 MHz のクロック数)
-    let frame_len10: i32 = frame_cycles10(emu.mmu) as i32;
-    let mhz = if emu.clock_mhz > 0 { emu.clock_mhz } else { 10 };
-    let clk_total = (frame_len10 * mhz) / 10;
-    let vline_total = frame_lines(emu.mmu);
+    emu.commit_view();
+    emu.run_frame_core();
+    emu.sync_view();
+}
 
-    let hsync_clk = clk_total / vline_total;
-    let htotal = if emu.mmu.crtc_regs[CRTC_R00_LO] > 0 { emu.mmu.crtc_regs[CRTC_R00_LO] as i32 } else { 137 };
-    // GPIP7 は水平同期パルスの間だけ high (XEiJ): R00 + 1 桁のうち R01 + 1 桁。
-    emu.mmu.mfp.hsync_clk = hsync_clk;
-    emu.mmu.mfp.hsync_start = (((emu.mmu.crtc_regs[CRTC_R01_LO] as i32) + 1) * hsync_clk) / (htotal + 1);
-    emu.mmu.mfp.hsync_end = hsync_clk;
+fn run_frame_core(emu: X68kEmulator&) {
+    emu.hit_break = false;
+    if !emu.mid_frame {
+        // bit4 が立っているのは 31kHz（px68k VID_MODE = MODE_HIGH）。サイクル予算の数値はそのまま。
+        emu.mf_is_31k = (emu.mmu.crtc_regs[CRTC_R20_LO] & 0x10) != 0;
+        // 1 フレームの長さ (0.1 us 単位 = 10 MHz のクロック数)
+        emu.mf_frame_len10 = frame_cycles10(emu.mmu) as i32;
+        let mhz = if emu.clock_mhz > 0 { emu.clock_mhz } else { 10 };
+        emu.mf_clk_total = (emu.mf_frame_len10 * mhz) / 10;
+        emu.mf_vline_total = frame_lines(emu.mmu);
 
-    emu.ppu.begin_frame(emu.mmu);
+        let hsync_clk = emu.mf_clk_total / emu.mf_vline_total;
+        let htotal = if emu.mmu.crtc_regs[CRTC_R00_LO] > 0 { emu.mmu.crtc_regs[CRTC_R00_LO] as i32 } else { 137 };
+        // GPIP7 は水平同期パルスの間だけ high (XEiJ): R00 + 1 桁のうち R01 + 1 桁。
+        emu.mmu.mfp.hsync_clk = hsync_clk;
+        emu.mmu.mfp.hsync_start = (((emu.mmu.crtc_regs[CRTC_R01_LO] as i32) + 1) * hsync_clk) / (htotal + 1);
+        emu.mmu.mfp.hsync_end = hsync_clk;
 
-    var clk_count: i32 = 0;
-    for vline: i32 in vline_total {
-        line_start(emu, vline, vline_total);
+        // Olivia の時刻をこのフレームの長さ (0.1 us 単位から ns) だけ進める
+        n3d::tick((emu.mf_frame_len10 as u64) * 100);
+        emu.ppu.begin_frame(emu.mmu);
+        emu.mf_vline = 0;
+        emu.mf_clk_count = 0;
+        emu.mf_line_started = false;
+        emu.mid_frame = true;
+    }
+    let is_31k = emu.mf_is_31k;
+    let frame_len10 = emu.mf_frame_len10;
+    let clk_total = emu.mf_clk_total;
+    let vline_total = emu.mf_vline_total;
+    let watch = emu.break_stop;
+
+    var clk_count = emu.mf_clk_count;
+    var vline = emu.mf_vline;
+    while vline < vline_total {
+        if !emu.mf_line_started {
+            line_start(emu, vline, vline_total);
+            emu.mf_line_started = true;
+        }
 
         // この走査線のぶんだけ CPU を進める
         let clk_next = ((clk_total as i64) * ((vline + 1)) / (vline_total)) as i32;
+        if !watch {
+            // ふだんの経路。ブレークポイントを見ない
+            while clk_count < clk_next { clk_count += emu.step_core(); }
+        }
         while clk_count < clk_next {
-            if emu.break_armed && (emu.cpu.pc & ADDR_MASK) == (emu.break_pc & ADDR_MASK) {
-                emu.hit_break = true;
-                return;
+            if brk::any() {
+                let pc = emu.pc_now();
+                let skip = emu.break_skip && pc == emu.break_skip_pc;
+                if g_break_exec_on && !skip && brk::exec_hit(pc) {
+                    emu.hit_break = true;
+                    emu.break_skip = true;
+                    emu.break_skip_pc = pc;
+                    emu.mf_clk_count = clk_count;
+                    emu.mf_vline = vline;
+                    return;
+                }
+                emu.break_skip = false;
             }
             clk_count += emu.step_core();
+            if g_break_hit.pending {
+                emu.hit_break = true;
+                emu.mf_clk_count = clk_count;
+                emu.mf_vline = vline;
+                return;
+            }
         }
 
         line_end(emu, vline, vline_total, frame_len10 / vline_total);
+        emu.mf_line_started = false;
+        vline += 1;
     }
+    emu.mid_frame = false;
+
+    // フレーム末: Olivia の 3D、その上に Sylvia のスプライトを重ねる (描いたときの画面の大きさで)
+    n3d::flush(emu.ppu.fb[..], emu.ppu.screen_w, emu.ppu.screen_h);
+    syl::flush(emu.ppu.fb[..], emu.ppu.screen_w, emu.ppu.screen_h);
 
     fast_clear(emu, is_31k);
     // フレーム末の CRTC 設定を画面サイズへ反映
