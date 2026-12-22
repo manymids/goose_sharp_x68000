@@ -148,6 +148,18 @@ static void stamp_sram_ram_size(void) {
     g_sram[11] = (uint8_t)ram;
 }
 
+/* X68030: like arcl_windows_x68k (WinX68k_PatchX68030AfterROM), write the machine type $DC at $FFFFFF
+   and the main RAM size at $FF09F8 (big endian) into the loaded IPL ROM. */
+static void stamp_ipl30(void) {
+    if (!g_machine030 || !g_iplrom) return;
+    uint32_t ram = (uint32_t)g_ram_bytes;
+    g_iplrom[0x1FFFF] = 0xDC;
+    g_iplrom[0x109F8] = (uint8_t)(ram >> 24);
+    g_iplrom[0x109F9] = (uint8_t)(ram >> 16);
+    g_iplrom[0x109FA] = (uint8_t)(ram >> 8);
+    g_iplrom[0x109FB] = (uint8_t)ram;
+}
+
 int c_mem_set_ram_mb(int32_t mb) {
     if (mb < 1 || mb > 12) return 0;
     int32_t bytes = mb * 1024 * 1024;
@@ -164,6 +176,7 @@ int c_mem_set_ram_mb(int32_t mb) {
     g_ram_bytes = bytes;
     if (g_ram_limit_slot) *g_ram_limit_slot = g_ram_bytes;
     stamp_sram_ram_size();
+    if (g_mem_ready) stamp_ipl30();
     return 1;
 }
 
@@ -197,6 +210,7 @@ int x68k_mem_init(X68kByteView sys_bytes) {
     }
     load_rom_file(sram_file_name(), sys_dir, g_sram, SRAM_SIZE);
     stamp_sram_ram_size();
+    if (ipl_ok) stamp_ipl30();
 
     g_mem_ready = 1;
     return 1;
