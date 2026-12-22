@@ -1309,7 +1309,7 @@ fn tools_list(id_buf: const u8[:]) {
         resp.append(",{\"name\":\"arcl_registers\",\"description\":\"Read Motorola 68000 CPU registers\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}");
         resp.append(",{\"name\":\"arcl_read_mem\",\"description\":\"Read memory bytes\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"address\":{\"type\":\"integer\"},\"length\":{\"type\":\"integer\"}}}}");
         resp.append(",{\"name\":\"arcl_step\",\"description\":\"Execute one instruction\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}");
-        resp.append(",{\"name\":\"arcl_disasm\",\"description\":\"Disassemble 68000 instructions from an address (default: PC)\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"address\":{\"type\":\"string\"},\"count\":{\"type\":\"integer\"}}}}");
+        resp.append(",{\"name\":\"arcl_disasm\",\"description\":\"Disassemble count (default 8, max 256) 68000 instructions from address (integer or hex string; default PC). Each entry of instructions has address, bytes, text and length; the first is also given at the top level. Does not advance the machine.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"address\":{},\"count\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":256}}}}");
         resp.append(",{\"name\":\"arcl_breakpoint\",\"description\":\"add/remove/clear/list up to 8 breakpoints and memory watchpoints. add takes type exec/read/write/access, address (integer or hex string) and length (default 1) and returns an id; remove takes that id as bp_id. They stop only arcl_run with until_break and arcl_run_ahead. Without action, adds an exec breakpoint at address (default PC).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"add\",\"remove\",\"clear\",\"list\"]},\"type\":{\"type\":\"string\",\"enum\":[\"exec\",\"read\",\"write\",\"access\"]},\"address\":{},\"length\":{\"type\":\"integer\",\"minimum\":1},\"bp_id\":{\"type\":\"integer\"}}}}");
         resp.append(",{\"name\":\"arcl_write_mem\",\"description\":\"Write hex bytes to memory\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"address\":{},\"data\":{\"type\":\"string\"}},\"required\":[\"address\",\"data\"]}}");
         resp.append(",{\"name\":\"arcl_write_registers\",\"description\":\"Set named CPU registers\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}");
@@ -1673,16 +1673,16 @@ fn tool_read_mem(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:]) {
     write_text(id_buf, body, false);
 }
 
-// address から count 命令 (既定 1、最大 64) を逆アセンブルする。address を省くと現在の PC から。
+// address から count 命令 (既定 8、最大 256。arcl_windows_x68k と同じ) を逆アセンブルする。address を省くと現在の PC から。
 // 先頭の命令は address / opcode / text / length にも入れる。
 fn tool_disasm(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:]) {
     var addr = emu.cpu.pc & ADDR_MASK;
     if json_has(args, "address") {
         addr = extract_json_addr(args, "address", addr) & ADDR_MASK;
     }
-    let count = extract_json_int(args, "count", 1);
-    if count < 1 || count > 64 {
-        write_text(id_buf, "count must be between 1 and 64", true);
+    let count = extract_json_int(args, "count", 8);
+    if count < 1 || count > 256 {
+        write_text(id_buf, "count must be between 1 and 256", true);
         return;
     }
     var obj: u8[>..] = [];
@@ -1708,7 +1708,7 @@ fn tool_disasm(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:]) {
         for k in length { format_uint(list, emu.mmu.peek8(at + (k as u32)), 16, 2, '0'); }
         list.append("\",\"text\":");
         json_append_quoted(list, text);
-        list.push('}');
+        format(list, ",\"length\":", length, "}");
         at = (at + (length as u32)) & ADDR_MASK;
     }
     format(obj, ",\"instructions\":[", list, "]");

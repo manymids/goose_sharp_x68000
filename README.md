@@ -254,9 +254,9 @@ stdio対応のMCPクライアントから、次のように起動します。初
 | 引数 | 内容 |
 |---|---|
 | `address` | 開始番地。省略すると現在の PC |
-| `count` | 命令数（1〜64、既定 1） |
+| `count` | 命令数（1〜256、既定 8） |
 
-応答の `address` / `opcode` / `text` / `length` は先頭の命令、`instructions` は各命令の番地・バイト列・文字列の配列です。
+応答の `address` / `opcode` / `text` / `length` は先頭の命令、`instructions` は各命令の番地・バイト列・文字列・長さの配列です。
 
 ```json
 {"address":"0x00ff0010","opcode":"0x46fc","text":"MOVE #$2700,SR","length":4,

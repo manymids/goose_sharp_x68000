@@ -255,9 +255,9 @@ Disassembles 68000 instructions in Motorola syntax.
 | Argument | Meaning |
 |---|---|
 | `address` | Start address. Defaults to the current PC |
-| `count` | Number of instructions (1-64, default 1) |
+| `count` | Number of instructions (1-256, default 8) |
 
-In the response, `address` / `opcode` / `text` / `length` describe the first instruction, and `instructions` lists the address, bytes and text of each one.
+In the response, `address` / `opcode` / `text` / `length` describe the first instruction, and `instructions` lists the address, bytes, text and length of each one.
 
 ```json
 {"address":"0x00ff0010","opcode":"0x46fc","text":"MOVE #$2700,SR","length":4,
