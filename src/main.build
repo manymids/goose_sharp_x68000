@@ -2,6 +2,8 @@
 // x68k_bridge.c is the same on every host; the window, input, sound and files are one host file.
 c_sources = ["x68k_bridge.c"];
 c_sources_windows = ["x68k_bridge_win32.c"];
+c_sources_linux = ["x68k_bridge_sdl.c"];
+c_libs_linux = ["SDL2"];                     // libsdl2-dev; for a build without a window: see README
 c_include = ["."];
 c_libs_windows = ["kernel32", "user32", "gdi32", "comdlg32", "winmm"];
 output = "arcl_windows_x68k_goose";

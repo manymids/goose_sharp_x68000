@@ -31,3 +31,8 @@ GOOSE_FEEDBACK.md
 GOOSE_REPORT.md
 # save-state slots from the State menu
 state*.x68s
+
+# Linux builds (no .exe)
+/arcl_windows_x68k_goose
+/arcl_windows_x68k_goose_debug
+/test_core

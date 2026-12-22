@@ -2,6 +2,8 @@
 // x68k_bridge.c is the same on every host; the window, input, sound and files are one host file.
 c_sources = ["x68k_bridge.c"];
 c_sources_windows = ["x68k_bridge_win32.c"];
+c_sources_linux = ["x68k_bridge_sdl.c"];
+c_defines_linux = ["X68K_NO_SDL"];           // the tests need no window or sound
 c_include = ["."];
 c_libs_windows = ["kernel32", "user32", "gdi32", "comdlg32", "winmm"];
 output = "test_core";
