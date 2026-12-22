@@ -4,6 +4,7 @@
 import std;
 import .m30_bus;
 import .m30_cpu;
+import .m40_fpu;
 namespace m30;
 
 inline fn ea_mode(op: i32) -> i32 { return (op >> 3) & 7; }
@@ -1362,8 +1363,9 @@ fn skip_ea(c: Cpu30&, m: M68kMMU&, spec: u32) {
     }
 }
 
-fn x_040fpu0(c: Cpu30&, m: M68kMMU&, op: i32) { absorb_fpu(c, m, op); }
-fn x_040fpu1(c: Cpu30&, m: M68kMMU&, op: i32) { absorb_fpu(c, m, op); }
+// 68040 は FPU を持つ (m40_fpu.goose)。68030 は FPU なしで、命令を読み飛ばす (arcl と同じ)。
+fn x_040fpu0(c: Cpu30&, m: M68kMMU&, op: i32) { if g_m40 { fpu_op0(c, m); } else { absorb_fpu(c, m, op); } }
+fn x_040fpu1(c: Cpu30&, m: M68kMMU&, op: i32) { if g_m40 { fpu_op1(c, m); } else { absorb_fpu(c, m, op); } }
 
 fn absorb_fpu(c: Cpu30&, m: M68kMMU&, op: i32) {
     match (op >> 6) & 3 {
