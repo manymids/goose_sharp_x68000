@@ -80,6 +80,7 @@ fn imm_op(c: Cpu30&, m: M68kMMU&, op: i32, kind: i32) {
         ea = ea_addr(c, m, mode, reg, size);
         dst = rd(c, m, ea, size);
     }
+    let old_sr = c.sr;
     var res: u32 = 0;
     match kind {
         0 => { res = dst + src; flags_add(c, size, src, dst, res, true); },
@@ -89,7 +90,18 @@ fn imm_op(c: Cpu30&, m: M68kMMU&, op: i32, kind: i32) {
         4 => { res = dst ^ src; set_nz(c, size, res); },
         _ => { flags_sub(c, size, src, dst, dst - src, false); return; },
     }
-    if mode == 0 { dput(c, reg, size, res); } else { wr(c, m, ea, size, res); }
+    if mode == 0 { dput(c, reg, size, res); }
+    else if kind == 3 || kind == 4 { wr_then_flags(c, m, ea, size, res, old_sr); }   // Musashi は ORI/EORI だけ書いてからフラグ
+    else { wr(c, m, ea, size, res); }
+}
+
+// 書き込みが失敗したとき例外に積む SR を Musashi に合わせる: フラグを変える前の SR で書く。
+// (Musashi は命令によってフラグと書き込みの順が違い、読んだあと書き込みだけ失敗すると積む SR が変わる。)
+fn wr_then_flags(c: Cpu30&, m: M68kMMU&, ea: u32, size: i32, res: u32, old_sr: u32) {
+    let new_sr = c.sr;
+    c.sr = old_sr;
+    wr(c, m, ea, size, res);
+    c.sr = new_sr;
 }
 
 fn x_addi(c: Cpu30&, m: M68kMMU&, op: i32) { imm_op(c, m, op, 0); }
@@ -204,6 +216,7 @@ fn logic_re(c: Cpu30&, m: M68kMMU&, op: i32, kind: i32) {
     let ea = ea_addr(c, m, mode, reg, size);
     let dst = rd(c, m, ea, size);
     let res = if kind == 0 { dst & src } else if kind == 1 { dst | src } else { dst ^ src };
+    if kind == 0 { set_nz(c, size, res); wr(c, m, ea, size, res); return; }   // Musashi は AND だけフラグが先
     wr(c, m, ea, size, res);
     set_nz(c, size, res);
 }
@@ -247,13 +260,16 @@ fn unary(c: Cpu30&, m: M68kMMU&, op: i32, size: i32, kind: i32) {
     var ea: u32 = 0;
     var dst: u32 = 0;
     if mode == 0 { dst = c.d[reg] & msk(size); } else { ea = ea_addr(c, m, mode, reg, size); dst = rd(c, m, ea, size); }
+    let old_sr = c.sr;
     var res: u32 = 0;
     match kind {
         0 => { res = 0 - dst; flags_sub(c, size, dst, 0, res, true); },     // NEG
         1 => { res = 0 - dst - xbit(c); flags_addx(c, size, dst, 0, res, true); },  // NEGX
         _ => { res = ~dst; set_nz(c, size, res); },                        // NOT
     }
-    if mode == 0 { dput(c, reg, size, res); } else { wr(c, m, ea, size, res); }
+    if mode == 0 { dput(c, reg, size, res); }
+    else if kind == 2 { wr_then_flags(c, m, ea, size, res, old_sr); }   // Musashi は NOT だけ書いてからフラグ
+    else { wr(c, m, ea, size, res); }
 }
 
 fn x_neg(c: Cpu30&, m: M68kMMU&, op: i32) { unary(c, m, op, sz76(op), 0); }
@@ -714,9 +730,11 @@ fn x_nbcd(c: Cpu30&, m: M68kMMU&, op: i32) {
         if (res & 0x0F) == 0x0A { res = (res & 0xF0) + 0x10; }
         res &= 0xFF;
         v &= res;
+        // Musashi は V を書く前に、Z、C、X を書いたあとに決める
+        c.sr = (c.sr & ~M30_SR_V) | (if (v & 0x80) != 0 { M30_SR_V } else { 0 });
         if mode == 0 { dput(c, reg, 1, res); } else { wr8(c, m, ea, res); }
         if res != 0 { c.sr &= ~M30_SR_Z; }
-        c.sr = (c.sr & ~M30_SR_V) | M30_SR_C | M30_SR_X | (if (v & 0x80) != 0 { M30_SR_V } else { 0 });
+        c.sr |= M30_SR_C | M30_SR_X;
     } else {
         c.sr &= ~(M30_SR_V | M30_SR_C | M30_SR_X);
     }
@@ -888,6 +906,7 @@ fn bitfield(c: Cpu30&, m: M68kMMU&, op: i32, kind: i32) {
     put(c, M30_SR_N, ((data_long << uoff) & 0x80000000) != 0);
     var nz = (data_long & mask_long) != 0;
     c.sr &= ~(M30_SR_V | M30_SR_C);
+    put(c, M30_SR_Z, !nz);   // Musashi は書く前に最初の 4 バイトぶんの Z を決める
     if kind == 1 { wr32(c, m, ea, data_long ^ mask_long); }
     else if kind == 2 { wr32(c, m, ea, data_long & ~mask_long); }
     else if kind == 3 { wr32(c, m, ea, data_long | mask_long); }
@@ -989,8 +1008,11 @@ fn shift_op(c: Cpu30&, m: M68kMMU&, op: i32, kind: i32) {
     if ((op >> 6) & 3) == 3 {
         let ea = ea_addr(c, m, ea_mode(op), ea_reg(op), 2);
         let v = rd16(c, m, ea);
+        let old_sr = c.sr;
         let res = shift(c, 2, v, 1, kind, left);
-        wr16(c, m, ea, res);
+        // Musashi は書いてからフラグを変える。ROXL/ROXR だけ C と X は書く前に変える。
+        let before = if kind == 2 { (old_sr & ~(M30_SR_X | M30_SR_C)) | (c.sr & (M30_SR_X | M30_SR_C)) } else { old_sr };
+        wr_then_flags(c, m, ea, 2, res, before);
         return;
     }
     let size = sz76(op);
