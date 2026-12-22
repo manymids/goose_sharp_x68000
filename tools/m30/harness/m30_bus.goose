@@ -9,6 +9,10 @@ struct TestBus {
     wk: u32[8192] = [0; 8192], wv: u8[8192] = [0; 8192], wu: bool[8192] = [false; 8192],
     worder: u32[8192] = [0; 8192],
     nw: i32 = 0,
+    // 照合用の失敗の窓: $BEEFxxxx はバスエラー、$BEEDxxxx はアドレスエラー。
+    fault: i32 = 0,          // 0 なし、1 バスエラー、2 アドレスエラー
+    faddr: u32 = 0,
+    fwrite: bool = false,
 }
 type ::M68kMMU = m30::TestBus;
 
@@ -31,7 +35,18 @@ fn put_code(m: M68kMMU&, a: u32, v: u32) {
     let h = find_c(m, a);
     m.cu[h] = true; m.ck[h] = a; m.cv[h] = (v & 0xFF) as! u8;
 }
+// 失敗の窓に当たったら記録して true。失敗のあとの読み書きは捨てる。
+fn tb_fault(m: M68kMMU&, a: u32, write: bool) -> bool {
+    if m.fault != 0 { return true; }
+    let k = a >> 16;
+    if k != 0xBEEF && k != 0xBEED { return false; }
+    m.fault = if k == 0xBEEF { 1 } else { 2 };
+    m.faddr = a & 0xFFFFFF;
+    m.fwrite = write;
+    return true;
+}
 fn tb_rd(m: M68kMMU&, a: u32) -> u32 {
+    if tb_fault(m, a, false) { return 0; }
     let h = find_w(m, a);
     if m.wu[h] { return m.wv[h]; }
     let k = find_c(m, a);
@@ -39,6 +54,7 @@ fn tb_rd(m: M68kMMU&, a: u32) -> u32 {
     return fill(m, a);
 }
 fn tb_wr(m: M68kMMU&, a: u32, v: u32) {
+    if tb_fault(m, a, true) { return; }
     let h = find_w(m, a);
     if !m.wu[h] { m.wu[h] = true; m.wk[h] = a; m.worder[m.nw] = a; m.nw += 1; }
     m.wv[h] = (v & 0xFF) as! u8;
@@ -53,9 +69,10 @@ fn bus_w32(m: M68kMMU&, a: u32, v: u32) { bus_w16(m, a, v >> 16); bus_w16(m, a +
 fn bus_fetch16(m: M68kMMU&, a: u32) -> u32 { return bus_r16(m, a); }
 fn bus_fetch32(m: M68kMMU&, a: u32) -> u32 { return bus_r32(m, a); }
 fn bus_begin(m: M68kMMU&, sup: bool) {}
-fn bus_fault(m: M68kMMU&) -> bool { return false; }
-fn bus_fault_addr(m: M68kMMU&) -> u32 { return 0; }
-fn bus_fault_write(m: M68kMMU&) -> bool { return false; }
-fn bus_clear_fault(m: M68kMMU&) {}
+fn bus_fault(m: M68kMMU&) -> bool { return m.fault != 0; }
+fn bus_fault_aerr(m: M68kMMU&) -> bool { return m.fault == 2; }
+fn bus_fault_addr(m: M68kMMU&) -> u32 { return m.faddr; }
+fn bus_fault_write(m: M68kMMU&) -> bool { return m.fwrite; }
+fn bus_clear_fault(m: M68kMMU&) { m.fault = 0; }
 fn bus_set_fc(m: M68kMMU&, fc: u32) {}
 fn bus_reset_devices(m: M68kMMU&) {}

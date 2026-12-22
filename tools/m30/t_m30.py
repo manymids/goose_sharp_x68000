@@ -61,6 +61,12 @@ for i in range(N):
         st[-6] = pc
         for k in (16, 17, 18): st[k] = pc + 2
 
+    # FAULT: アドレスレジスタを失敗の窓 ($BEEFxxxx バスエラー、$BEEDxxxx アドレスエラー) に向ける
+    if r.random() < float(os.environ.get('FAULT', '0')):
+        for k in r.sample(range(9, 16), r.randrange(1, 4)):
+            st[k] = (r.choice([0xBEEF, 0xBEED]) << 16) | (r.getrandbits(16) & ~1)
+    if r.random() < float(os.environ.get('FAULTPC', '0')):
+        st[-6] = pc = (r.choice([0xBEEF, 0xBEED]) << 16) | (r.getrandbits(16) & ~1)
     irq = r.randrange(1, 8) if r.random() < float(os.environ.get('IRQ', '0')) else 0
     vec = r.choice([0, 0, r.randrange(0, 256)])
     mmu = mmu_state()
@@ -72,6 +78,7 @@ FIELDS = ['d0','d1','d2','d3','d4','d5','d6','d7','a0','a1','a2','a3','a4','a5',
 bad = {}
 for i, t in enumerate(tests):
     if a[i] == b[i]: continue
+    if a[i] == 'skip': continue
     op = int(t.split()[38], 16)
     n = names[op]
     fa, fb = a[i].split(), b[i].split()

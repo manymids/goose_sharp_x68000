@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <stdlib.h>
+#include <setjmp.h>
 #include "m68k.h"
 #include "m68kcpu.h"
 extern unsigned char m68ki_cycles[][0x10000];
@@ -22,12 +23,23 @@ static uint32_t fill(uint32_t a) {
     x ^= x >> 15; x *= 0x85EBCA77u; x ^= x >> 13; x *= 0xC2B2AE3Du; x ^= x >> 16;
     return x & 0xFF;
 }
+/* 照合用の失敗の窓: $BEEFxxxx はバスエラー、$BEEDxxxx はアドレスエラー (arcl のメモリ層と同じ知らせ方)。 */
+/* Musashi はダブルバスフォルトで止まったあとも同じ命令を回り続けるので、1 つの試験で 4 回を超えて
+ * 失敗したらその試験を捨てる (結果の行は skip)。 */
+static jmp_buf g_skip; static int g_faults;
+static void fault_check(uint32_t a, unsigned mode) {
+    if (((a >> 16) == 0xBEEF || (a >> 16) == 0xBEED) && ++g_faults > 4) longjmp(g_skip, 1);
+    if ((a >> 16) == 0xBEEF) px68k_cpu_pulse_bus_error_from_mem_mode(a & 0xffffff, mode);
+    if ((a >> 16) == 0xBEED) px68k_cpu_pulse_address_error_from_mem_mode(a & 0xffffff, mode);
+}
 static uint32_t rd(uint32_t a) {
+    fault_check(a, MODE_READ);
     int h = find(wk, wu, a); if (wu[h]) return wv[h];
     h = find(ck, cu, a); if (cu[h]) return cv[h];
     return fill(a);
 }
 static void wr(uint32_t a, uint32_t v) {
+    fault_check(a, MODE_WRITE);
     int h = find(wk, wu, a);
     if (!wu[h]) { wu[h] = 1; wk[h] = a; worder[nw++] = a; }
     wv[h] = v & 0xFF;
@@ -79,6 +91,8 @@ int main(void) {
         m68ki_cpu.mmu_srp_limit = v[31]; m68ki_cpu.mmu_srp_aptr = v[32]; m68ki_cpu.mmu030_tt0 = v[33];
         m68ki_cpu.mmu030_tt1 = v[34]; m68ki_cpu.mmu_sr = v[35]; m68ki_cpu.pmmu_enabled = v[36] != 0;
         m68k_set_irq(irq);
+        g_faults = 0;
+        if (setjmp(g_skip)) { printf("skip\n"); fflush(stdout); continue; }
         int cyc = m68k_execute(1);
         for (int i = 0; i < 16; i++) printf("%x ", m68k_get_reg(NULL, M68K_REG_D0 + i));
         printf("%x %x %x %x %x %x %x %x %x %x %d %d", m68k_get_reg(NULL, M68K_REG_USP), m68k_get_reg(NULL, M68K_REG_ISP),

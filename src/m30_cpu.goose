@@ -53,6 +53,13 @@ struct Cpu30 {
     save_a: u32[8] = [0; 8],
     save_sr: u32 = 0,
     save_sp: u32[3] = [0; 3],
+    // 命令の途中でバスが失敗した時点の状態 (Musashi はそこで命令を打ち切る)
+    fault_seen: bool = false,
+    fault_pc: u32 = 0,
+    fault_sr: u32 = 0,
+    fault_cyc: i32 = 0,
+    fault_d: u32[8] = [0; 8],
+    fault_a: u32[8] = [0; 8],
 }
 type ::Cpu30 = m30::Cpu30;
 
@@ -178,12 +185,24 @@ inline fn la(c: Cpu30&, m: M68kMMU&, a: u32, read: bool) -> u32 {
     return translate(m, a, dfc_of(c), read);
 }
 
-inline fn rd8(c: Cpu30&, m: M68kMMU&, a: u32) -> u32 { return bus_r8(m, la(c, m, a, true)); }
-inline fn rd16(c: Cpu30&, m: M68kMMU&, a: u32) -> u32 { return bus_r16(m, la(c, m, a, true)); }
-inline fn rd32(c: Cpu30&, m: M68kMMU&, a: u32) -> u32 { return bus_r32(m, la(c, m, a, true)); }
-inline fn wr8(c: Cpu30&, m: M68kMMU&, a: u32, v: u32) { bus_w8(m, la(c, m, a, false), v & 0xFF); }
-inline fn wr16(c: Cpu30&, m: M68kMMU&, a: u32, v: u32) { bus_w16(m, la(c, m, a, false), v & 0xFFFF); }
-inline fn wr32(c: Cpu30&, m: M68kMMU&, a: u32, v: u32) { bus_w32(m, la(c, m, a, false), v); }
+// バスが失敗したら、最初の 1 回だけその時点の PC、SR、レジスタを控える。Musashi は失敗した読み書きの
+// 中で命令を打ち切るので、例外のフレームにはこの時点の値を積む。失敗のあとの読み書きはバスが捨てる。
+inline fn mark(c: Cpu30&, m: M68kMMU&) {
+    if c.fault_seen || !bus_fault(m) { return; }
+    c.fault_seen = true;
+    c.fault_pc = c.pc;
+    c.fault_sr = c.sr;
+    c.fault_cyc = c.cyc;
+    c.fault_d = c.d;
+    c.fault_a = c.a;
+}
+
+inline fn rd8(c: Cpu30&, m: M68kMMU&, a: u32) -> u32 { let v = bus_r8(m, la(c, m, a, true)); mark(c, m); return v; }
+inline fn rd16(c: Cpu30&, m: M68kMMU&, a: u32) -> u32 { let v = bus_r16(m, la(c, m, a, true)); mark(c, m); return v; }
+inline fn rd32(c: Cpu30&, m: M68kMMU&, a: u32) -> u32 { let v = bus_r32(m, la(c, m, a, true)); mark(c, m); return v; }
+inline fn wr8(c: Cpu30&, m: M68kMMU&, a: u32, v: u32) { bus_w8(m, la(c, m, a, false), v & 0xFF); mark(c, m); }
+inline fn wr16(c: Cpu30&, m: M68kMMU&, a: u32, v: u32) { bus_w16(m, la(c, m, a, false), v & 0xFFFF); mark(c, m); }
+inline fn wr32(c: Cpu30&, m: M68kMMU&, a: u32, v: u32) { bus_w32(m, la(c, m, a, false), v); mark(c, m); }
 
 fn rd(c: Cpu30&, m: M68kMMU&, a: u32, size: i32) -> u32 {
     if size == 1 { return rd8(c, m, a); }
@@ -202,9 +221,9 @@ inline fn pfc_of(c: Cpu30&) -> u32 { return if (c.sr & M30_SR_S) != 0 { 6 } else
 // PC 相対のオペランドの読み込み (プログラム空間)。
 fn rd_pc(c: Cpu30&, m: M68kMMU&, a: u32, size: i32) -> u32 {
     let pa = if g_pm.enabled { translate(m, a, pfc_of(c), true) } else { a };
-    if size == 1 { return bus_r8(m, pa); }
-    if size == 2 { return bus_r16(m, pa); }
-    return bus_r32(m, pa);
+    let v = phys_rw(m, pa, size);
+    mark(c, m);
+    return v;
 }
 
 fn phys_rw(m: M68kMMU&, a: u32, size: i32) -> u32 {
@@ -216,7 +235,9 @@ fn phys_rw(m: M68kMMU&, a: u32, size: i32) -> u32 {
 // 機能コードを指定した読み書き (MOVES)。
 fn rd_fc(c: Cpu30&, m: M68kMMU&, a: u32, size: i32, fc: u32) -> u32 {
     let pa = if g_pm.enabled { translate(m, a, fc, true) } else { a };
-    return phys_rw(m, pa, size);
+    let v = phys_rw(m, pa, size);
+    mark(c, m);
+    return v;
 }
 
 fn wr_fc(c: Cpu30&, m: M68kMMU&, a: u32, size: i32, v: u32, fc: u32) {
@@ -224,6 +245,7 @@ fn wr_fc(c: Cpu30&, m: M68kMMU&, a: u32, size: i32, v: u32, fc: u32) {
     if size == 1 { bus_w8(m, pa, v & 0xFF); }
     else if size == 2 { bus_w16(m, pa, v & 0xFFFF); }
     else { bus_w32(m, pa, v); }
+    mark(c, m);
 }
 
 // プリデクリメントのロングの書き込み。Musashi は下位ワードを先に書く。
@@ -232,15 +254,18 @@ fn wr32_pd(c: Cpu30&, m: M68kMMU&, a: u32, v: u32) {
     wr16(c, m, a, v >> 16);
 }
 
+// Musashi は PC を進めてから読むので、失敗の控えの PC は進めたあとの値。
 fn fetch16(c: Cpu30&, m: M68kMMU&) -> u32 {
     let v = bus_fetch16(m, if g_pm.enabled { translate(m, c.pc, pfc_of(c), true) } else { c.pc });
     c.pc += 2;
+    mark(c, m);
     return v;
 }
 
 fn fetch32(c: Cpu30&, m: M68kMMU&) -> u32 {
     let v = bus_fetch32(m, if g_pm.enabled { translate(m, c.pc, pfc_of(c), true) } else { c.pc });
     c.pc += 4;
+    mark(c, m);
     return v;
 }
 
@@ -524,6 +549,7 @@ fn step(c: Cpu30&, m: M68kMMU&) -> i32 {
     if c.halted || c.stopped { return 4; }
     c.ppc = c.pc;
     c.cyc = 0;
+    c.fault_seen = false;
     for i in 8 { c.save_d[i] = c.d[i]; c.save_a[i] = c.a[i]; }
     c.save_sr = c.sr;
     for i in 3 { c.save_sp[i] = c.sp[i]; }
@@ -532,28 +558,52 @@ fn step(c: Cpu30&, m: M68kMMU&) -> i32 {
     let op: i32 = fetch16(c, m) as! i32;
     c.ir = op;
     dispatch(c, m, op);
-    if bus_fault(m) { bus_error(c, m); }
+    if bus_fault(m) { return bus_fault_exception(c, m); }
     return c.cyc + op_cycles(op);
 }
 
-// 命令の途中のバスエラー: レジスタを命令の前に戻し、フォーマット B を積む。
-fn bus_error(c: Cpu30&, m: M68kMMU&) {
+// 命令の途中でバスが失敗した (arcl のメモリ層が Musashi に知らせる例外と同じ)。
+//   バスエラー: D0-D7/A0-A7 を命令の前に戻し、失敗した時点の PC でフォーマット A を積む。
+//   アドレスエラー (X68030 の閉じた TVRAM): レジスタは失敗した時点のまま、命令の先頭の PC で
+//   フォーマット B (失敗した番地が命令の先頭ならフォーマット A、$FC0200-$FC02FF ならフォーマット 2) を積む。
+// どちらも命令のサイクルは数えず、失敗までに足したぶんと例外のサイクルを使う。
+fn bus_fault_exception(c: Cpu30&, m: M68kMMU&) -> i32 {
     let addr = bus_fault_addr(m);
     let write = bus_fault_write(m);
+    let aerr = bus_fault_aerr(m);
     bus_clear_fault(m);
-    // レジスタ、SR、スタックの控えを命令の前に戻す (例外の途中で起きたときも)
-    for i in 8 { c.d[i] = c.save_d[i]; c.a[i] = c.save_a[i]; }
-    for i in 3 { c.sp[i] = c.save_sp[i]; }
-    c.sr = c.save_sr;
-    let sr = init_exception(c);
-    let fc: u32 = if (sr & M30_SR_S) != 0 { 5 } else { 1 };
-    let ssw: u32 = 0x0100 | fc | (if write { 0 } else { 0x40 }) | 0x20;
-    frame_b(c, m, sr, EXC_BUS_ERROR, c.ppc, addr, ssw);
-    jump_vector(c, m, EXC_BUS_ERROR);
+    g_ea_fatal = true; // 試験用の印 (Musashi はここから同じ呼び出しの中でもう 1 命令進める)
+    c.pc = c.fault_pc;
+    c.sr = c.fault_sr;
+    c.stopped = false; // STOP の即値の読み込みで失敗したときも止まらない
+    let s_at_fault = (c.fault_sr & M30_SR_S) != 0;
+    var fc: u32 = if s_at_fault { 5 } else { 1 };
+    let rw: u32 = if write { 0 } else { 0x40 };
+    var v: i32 = EXC_BUS_ERROR;
+    if aerr {
+        v = EXC_ADDRESS_ERROR;
+        c.d = c.fault_d;
+        c.a = c.fault_a;
+        if (c.ppc & 0x00FFFFFF) >= 0x00FF0000 { fc = 6; }
+        let sr = init_exception(c);
+        if c.ppc >= 0x00FC0200 && c.ppc <= 0x00FC02FF {
+            frame2(c, m, sr, v);
+        } else if addr == c.ppc {
+            frame_a(c, m, sr, v, c.ppc, addr, 0x0120 | rw | fc);
+        } else {
+            frame_b(c, m, sr, v, c.ppc, addr, 0x0120 | rw | fc);
+        }
+    } else {
+        c.d = c.save_d;
+        c.a = c.save_a;
+        let sr = init_exception(c);
+        frame_a(c, m, sr, v, c.pc, addr, 0x0120 | rw | fc);
+    }
+    jump_vector(c, m, v);
     if bus_fault(m) {
-        // フレームを積む途中でまたバスエラー: ダブルバスフォルトで止まる
+        // 例外のフレームを積む途中でまた失敗した: ダブルバスフォルトで止まる
         bus_clear_fault(m);
         c.halted = true;
     }
-    c.cyc = exc_cycles(EXC_BUS_ERROR) - op_cycles(c.ir);
+    return c.fault_cyc + exc_cycles(v);
 }

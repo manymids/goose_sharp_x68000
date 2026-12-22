@@ -864,12 +864,14 @@ fn bitfield(c: Cpu30&, m: M68kMMU&, op: i32, kind: i32) {
     }
     let mask_base: u32 = 0xFFFFFFFF << (32 - width);
     let mask_long = mask_base >> uoff;
-    let data_long = rd32(c, m, ea);
     if kind == 7 {
         var ins: u32 = c.d[dn] << (32 - width);
         if width == 32 { ins = c.d[dn]; }
+        // Musashi は N と Z を読む前に決める (読み込みが失敗したときの SR が変わる)
         put(c, M30_SR_N, (ins & 0x80000000) != 0);
+        put(c, M30_SR_Z, ins == 0);
         var nz = ins != 0;
+        let data_long = rd32(c, m, ea);
         c.sr &= ~(M30_SR_V | M30_SR_C);
         wr32(c, m, ea, (data_long & ~mask_long) | (ins >> uoff));
         if width + uoff > 32 {
@@ -882,6 +884,7 @@ fn bitfield(c: Cpu30&, m: M68kMMU&, op: i32, kind: i32) {
         put(c, M30_SR_Z, !nz);
         return;
     }
+    let data_long = rd32(c, m, ea);
     put(c, M30_SR_N, ((data_long << uoff) & 0x80000000) != 0);
     var nz = (data_long & mask_long) != 0;
     c.sr &= ~(M30_SR_V | M30_SR_C);

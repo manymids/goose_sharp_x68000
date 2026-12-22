@@ -55,6 +55,7 @@ fn main() {
         m.seed = v[0];
         for k in 8192 { m.cu[k] = false; m.wu[k] = false; }
         m.nw = 0;
+        m.fault = 0;
         let pc = v[20];
         let irq: i32 = v[26] as! i32;
         let vec: i32 = v[27] as! i32;
@@ -89,7 +90,13 @@ fn main() {
         while true {
             m30::g_ea_fatal = false;
             rem -= m30::step(c, m);
-            if m30::g_ea_fatal { rem -= m30::step(c, m); }
+            // Musashi は命令を打ち切った (longjmp) あと、残りのサイクルに関係なくもう 1 命令進める
+            var extra = 0;
+            while m30::g_ea_fatal && extra < 8 {
+                extra += 1;
+                m30::g_ea_fatal = false;
+                rem -= m30::step(c, m);
+            }
             // SR を書く命令は書いた直後に割り込みを見る
             if pending && irq > ((c.sr >> 8) & 7) as! i32 {
                 rem -= m30::interrupt(c, m, irq, if vec == 0 { 24 + irq } else { vec });

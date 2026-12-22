@@ -46,6 +46,8 @@ fn keep_low(addr: u32, shift: u32) -> u32 { return if shift >= 32 { 0 } else { (
 
 // 論理番地を物理番地に変える。表を読むのは物理番地で、変換しない。
 fn translate(m: M68kMMU&, addr: u32, fc: u32, read: bool) -> u32 {
+    // バスが失敗したあとの読み書きは捨てられる。Musashi はそこで命令を打ち切るので、表も引かない。
+    if bus_fault(m) { return addr; }
     let p .= g_pm;
     if fc == 7 || tt_match(p.tt0, addr, fc, read) || tt_match(p.tt1, addr, fc, read) { return addr; }
     var root_aptr = p.crp_aptr;
@@ -65,8 +67,9 @@ fn translate(m: M68kMMU&, addr: u32, fc: u32, read: bool) -> u32 {
             entry = bus_r32(m, tofs * 8 + (root_aptr & 0xFFFFFFFC) + 4);
             mode = e2 & 3;
         },
-        _ => { p.enabled = false; return addr; },
+        _ => { if !bus_fault(m) { p.enabled = false; } return addr; },
     }
+    if bus_fault(m) { return addr; } // 表の読み込みが失敗した: Musashi はここで打ち切る (PMMU は止めない)
     // 2 段目、3 段目
     var consumed = is + abits;
     let level_bits: u32[2] = [bbits, cbits];
@@ -81,11 +84,13 @@ fn translate(m: M68kMMU&, addr: u32, fc: u32, read: bool) -> u32 {
                 entry = bus_r32(m, tofs * 8 + tptr + 4);
                 mode = e2 & 3;
             },
-            _ => { p.enabled = false; return addr; },
+            _ => { if !bus_fault(m) { p.enabled = false; } return addr; },
         }
+        if bus_fault(m) { return addr; }
         consumed += level_bits[lv];
     }
     if mode == 1 { return keep_low(addr, consumed) + (entry & 0xFFFFFF00); }
+    if bus_fault(m) { return addr; }
     p.enabled = false;
     return addr;
 }
@@ -258,7 +263,7 @@ fn pmmu_op(c: Cpu30&, m: M68kMMU&, op: i32) {
             write_ea_32(c, m, ea, if which == 2 { p.tt0 } else { p.tt1 });
         } else {
             let v, ok = read_ea_32(c, m, ea);
-            if !ok { return; }
+            if !ok || bus_fault(m) { return; } // 読み込みが失敗したら Musashi はここで打ち切る
             if which == 2 { p.tt0 = v; } else { p.tt1 = v; }
         }
         return;
@@ -273,7 +278,7 @@ fn pmmu_op(c: Cpu30&, m: M68kMMU&, op: i32) {
         }
         if reg == 0 {
             let v, ok = read_ea_32(c, m, ea);
-            if !ok { return; }
+            if !ok || bus_fault(m) { return; } // 読み込みが失敗したら Musashi はここで打ち切る
             p.tc = v;
             if (v & 0x80000000) != 0 {
                 if !tc_valid(v) {
@@ -288,7 +293,7 @@ fn pmmu_op(c: Cpu30&, m: M68kMMU&, op: i32) {
             }
         } else if reg == 2 || reg == 3 {
             let hi, lo, ok = read_ea_64(c, m, ea);
-            if !ok { return; }
+            if !ok || bus_fault(m) { return; } // 読み込みが失敗したら Musashi はここで打ち切る
             if reg == 2 { p.srp_limit = hi; p.srp_aptr = lo; } else { p.crp_limit = hi; p.crp_aptr = lo; }
             if (hi & 3) == 0 { exception_trap(c, m, 56); }
         }
@@ -298,7 +303,7 @@ fn pmmu_op(c: Cpu30&, m: M68kMMU&, op: i32) {
         if (modes & 0x200) != 0 { write_ea_16(c, m, ea, p.mmusr); }
         else {
             let v, ok = read_ea_16(c, m, ea);
-            if ok { p.mmusr = v; }
+            if ok && !bus_fault(m) { p.mmusr = v; }
         }
     }
 }
