@@ -213,6 +213,7 @@ bool c_host_mouse(int32_t *dx, int32_t *dy, int32_t *buttons) {
 /* No menu to tick on Linux. */
 void host_cpu_clock_changed(void) {}
 void host_run_ahead_changed(void) {}
+void host_cpu_choice_changed(void) {}   /* no menu: the CPU comes from --cpu or the INI */
 
 #ifdef X68K_NO_SDL
 

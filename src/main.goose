@@ -199,6 +199,55 @@ fn apply_state_command(emu: X68kEmulator&, command: i32) {
     if !was_paused { session::resume(emu, win32_ui_get_ticks_ms()); }
 }
 
+// CPU メニューの番号: 0 = 68000 (X68000)、1 = 68030、2 = 68040 (どちらも X68030)。
+fn cpu_choice() -> i32 {
+    return if !g_machine030 { 0 } else if g_mpu040 { 2 } else { 1 };
+}
+
+fn cpu_choice_mhz(choice: i32) -> i32 {
+    return if choice == 0 { 68000 } else if choice == 1 { 68030 } else { 68040 };
+}
+
+var ::g_ext_mem_wanted: bool = false; // --ext-mem。X68030 にしたときだけ載せる
+var ::g_cpu_sys_dir: u8[>..] = [];    // CPU を切り替えるときに IPL ROM と ROM30 を読むフォルダ
+
+// ウィンドウの CPU メニューで選ばれた機械へ切り替える。電源を入れ直すのと同じで、
+// 今の機械の SRAM を書き戻し、IPL ROM、SRAM、ROM30 を選んだ機械のものに替えてからリセットする。
+// クロックは --cpu と同じ既定 (X68000 は 10 MHz、X68030 は 25 MHz) にする。切り替えたら true。
+fn switch_cpu(emu: X68kEmulator&, choice: i32) -> bool {
+    guard choice >= 0 && choice <= 2 && choice != cpu_choice() else { return false; }
+    let on030 = choice != 0;
+    guard !on030 || m30::rom30_files_ok(g_cpu_sys_dir[..]) else {
+        c_ui_warning("X68030 needs iplrom30.dat and rom30.dat in the BIOS folder.");
+        return false;
+    }
+    if c_mem_switch_machine(if on030 { 1 } else { 0 }) == 0 {
+        c_ui_warning("Could not load the IPL ROM for the selected machine.");
+        return false;
+    }
+    g_machine030 = on030;
+    g_mpu040 = choice == 2;
+    g_m30_ext_on = on030 && g_ext_mem_wanted;
+    g_hdd_limit = if on030 { HDD_MAX_SCSI_BYTES } else { HDD_MAX_BYTES };
+    // SASI (X68000) は 40 MB まで。それより大きい SCSI のイメージは外す。
+    if !on030 && disk::hdd_loaded() && disk::hdd_bytes() > HDD_MAX_BYTES {
+        disk::hdd_eject();
+        c_ui_warning("The hard disk image is larger than 40 MB, which the X68000 (SASI) cannot use, so it was ejected.");
+    }
+    if on030 {
+        let note = m30::load_rom30(g_cpu_sys_dir[..]);
+        if note.len > 0 { write_stderr(note); }
+    }
+    m30::select_cpu(g_mpu040);
+    c_set_cpu_mhz(if on030 { 25 } else { 10 });
+    config::set_int(GUI_CPU, cpu_choice_mhz(choice));
+    config::store();
+    session::reset(emu);
+    c_set_cpu_choice(choice, 1, 1);
+    write_stderr(str("CPU: switched to ", if choice == 0 { "X68000 (68000)" } else if choice == 1 { "X68030 (68030)" } else { "X68030 (68040)" }, "\n"));
+    return true;
+}
+
 // リセットの操作 (メニュー / F5) か、起動し直しの要るディスクの出し入れがあったか。
 // emu を渡すと (ウィンドウで遊ぶとき)、State メニューもここで行う。
 fn reset_requested(emu: X68kEmulator&, with_state: bool) -> bool {
@@ -219,6 +268,8 @@ fn run_mcp(emu: X68kEmulator&, want_window: bool, screen_w: i32, screen_h: i32, 
         window_ok = open_window(screen_w, screen_h, scale);
         if !window_ok {
             write_stderr("warning: failed to open window; continuing MCP without one\n");
+        } else {
+            c_set_cpu_choice(cpu_choice(), 0, 0); // ARCL が動かしている間は切り替えない
         }
     }
 
@@ -254,6 +305,7 @@ fn run_gui(emu: X68kEmulator&, screen_w: i32, screen_h: i32, scale: i32, max_fra
     }
     print("Window opened (", screen_w, "x", screen_h, "). Close window or press ESC to exit.");
 
+    c_set_cpu_choice(cpu_choice(), if m30::rom30_files_ok(g_cpu_sys_dir[..]) { 1 } else { 0 }, 1);
     var dumped = false;
     var pace = AheadPace { frames: c_get_run_ahead(), .. };
     var target_time_us: u64 = win32_ui_get_time_us();
@@ -266,7 +318,11 @@ fn run_gui(emu: X68kEmulator&, screen_w: i32, screen_h: i32, scale: i32, max_fra
         pump_host_mouse(emu);
         config::sync_from_host();
 
-        if reset_requested(emu, true) {
+        if switch_cpu(emu, c_take_cpu_request()) {
+            win32_ui_render_fb();
+            session::resume(emu, win32_ui_get_ticks_ms());
+            target_time_us = win32_ui_get_time_us();
+        } else if reset_requested(emu, true) {
             session::reset(emu);
             win32_ui_render_fb();
             session::resume(emu, win32_ui_get_ticks_ms()); // GUI は再開する。MCP は止めたまま。
@@ -357,7 +413,23 @@ fn main() {
     // ARCL とヘッドレス実行は毎回同じ SRAM から始める。終了時に sram.dat を書き戻すのは GUI だけ。
     c_sram_set_persist(if gui_preferences { 1 } else { 0 });
     if !opt.sys_set { sys_dir.clear(); sys_dir.append(config::path(GUI_BIOS)); }
-    if !opt.clock_set { clock_mhz = if opt.machine030 { 25 } else { config::int_value(GUI_CLOCK) }; }
+    // ウィンドウで遊ぶときは、--cpu がなければ前回 CPU メニューで選んだ機械にする (INI の cpu)。
+    // X68030 の ROM がなくなっていれば X68000 で起動する。
+    var cpu_from_ini = false;
+    if gui_preferences && !opt.cpu_set && sys_dir.len > 0 {
+        let saved = config::int_value(GUI_CPU);
+        if saved != 68000 {
+            if m30::rom30_files_ok(sys_dir[..]) {
+                opt.machine030 = true;
+                opt.mpu040 = saved == 68040;
+                cpu_from_ini = true;
+            } else {
+                write_stderr("note: the saved CPU is X68030, but iplrom30.dat / rom30.dat are missing; starting the X68000\n");
+            }
+        }
+    }
+    // --cpu 68030 / 68040 の既定は 25 MHz。INI から機械を決めたときは INI のクロックを使う。
+    if !opt.clock_set { clock_mhz = if opt.machine030 && !cpu_from_ini { 25 } else { config::int_value(GUI_CLOCK) }; }
     if !opt.mode_set { screen_w = config::int_value(GUI_WIDTH); }
     if !opt.scale_set { scale = config::int_value(GUI_SCALE); }
     let run_ahead = if opt.ahead_set { opt.run_ahead } else { config::int_value(GUI_AHEAD) };
@@ -373,6 +445,8 @@ fn main() {
     g_machine030 = opt.machine030;
     g_mpu040 = opt.machine030 && opt.mpu040;
     g_m30_ext_on = opt.machine030 && opt.ext_mem;
+    g_ext_mem_wanted = opt.ext_mem;
+    g_cpu_sys_dir.append(sys_dir[..]);
     c_set_machine030(if opt.machine030 { 1 } else { 0 }); // IPL ROM と SRAM のファイル名
     if opt.machine030 { g_hdd_limit = HDD_MAX_SCSI_BYTES; } // HDD は内蔵 SCSI の 512 バイトのセクタ
     if c_mem_set_ram_mb(opt.ram_mb) == 0 {

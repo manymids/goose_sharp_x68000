@@ -903,7 +903,7 @@ fn test_launch_args() {
     var none: const u8[:][>..] = [];
     var o = LaunchOptions {};
     check("args: nothing gives the defaults", launch::parse(none, o) == "" && o.clock_mhz == 10 && o.screen_w == 768
-        && o.scale == 1 && !o.mcp_mode && !o.no_window && !o.content_set && o.max_frames == -1 && o.layers == -1);
+        && o.scale == 1 && !o.mcp_mode && !o.no_window && !o.content_set && o.max_frames == -1 && o.layers == -1 && !o.cpu_set);
 
     o = LaunchOptions {};
     check("args: a typical MCP launch", launch::parse(["--mcp", "--no-window", "--mcp-layers", "all", "--system-dir", "keropi", "GAME.XDF"], o) == ""
@@ -932,7 +932,7 @@ fn test_launch_args() {
     o = LaunchOptions {};
     check("args: --cpu 68030 picks the X68030", launch::parse(["--cpu", "68030", "--ext-mem"], o) == "" && o.machine030 && o.ext_mem);
     o = LaunchOptions {};
-    check("args: --cpu 68000 is the default machine", launch::parse(["--cpu", "68000"], o) == "" && !o.machine030);
+    check("args: --cpu 68000 is the default machine", launch::parse(["--cpu", "68000"], o) == "" && !o.machine030 && o.cpu_set);
     o = LaunchOptions {};
     check("args: --cpu 68040 is the X68030 with a 68040", launch::parse(["--cpu", "68040", "--ext-mem"], o) == "" && o.machine030 && o.mpu040 && o.ext_mem);
     o = LaunchOptions {};
@@ -1155,6 +1155,11 @@ fn test_config() {
         && config::int_value(GUI_AHEAD) == 2);
     check("config: run_ahead stops at 4", config::set_int(GUI_AHEAD, 4) && !config::set_int(GUI_AHEAD, 5) && config::int_value(GUI_AHEAD) == 4);
     check("config: a scale of 3 is refused", config::int_value(GUI_SCALE) == 1);
+    check("config: the CPU is 68000 until the menu picks another", config::int_value(GUI_CPU) == 68000);
+    check("config: the CPU is 68000, 68030 or 68040", config::set_int(GUI_CPU, 68040) && !config::set_int(GUI_CPU, 68020) && config::int_value(GUI_CPU) == 68040);
+    config::parse("[gui]\r\nversion=1\r\ncpu=68030\r\n");
+    check("config: the CPU is read back", config::int_value(GUI_CPU) == 68030);
+    check("config: without iplrom30.dat the X68030 cannot be picked", !m30::rom30_files_ok("no-such-folder-for-rom30"));
     // 入れたパスはその絶対パスで持つ (Windows ではそのまま、Linux では作業フォルダの下の名前になる)
     var fd1_full: u8[781] = [0; 781];
     let fd1_len = c_full_path("C:\\x\\y.d88", fd1_full[0], 781);

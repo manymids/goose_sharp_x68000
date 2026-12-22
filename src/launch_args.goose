@@ -26,6 +26,7 @@ struct Options {
     mercury: bool = false,  // --mercury。Mercury Unit を付ける。arcl_windows_x68k は常に付いている
     machine030: bool = false, // --cpu 68030。X68030 (68030、IPLROM30、ROM30)
     mpu040: bool = false,     // --cpu 68040。X68030 の機械に 68040 (FPU 付き) を載せる (arcl と同じ)
+    cpu_set: bool = false,    // --cpu を指定した (なければ GUI では INI の cpu を使う)
     ext_mem: bool = false,    // --ext-mem。X68030 の拡張 RAM (TS-6BE16、16 MB)
     // 指定されたかどうか。指定のないものは、GUI では保存してある設定で補う。
     frames_set: bool = false,
@@ -99,6 +100,7 @@ fn apply_value(opt: Options&, name: const u8[:], value: const u8[:]) -> const u8
         opt.run_ahead = n as i32;
         opt.ahead_set = true;
     } else if name == "--cpu" || name == "--machine" {
+        opt.cpu_set = true;
         if value == "68000" || value == "000" || value == "x68000" || value == "X68000" { opt.machine030 = false; opt.mpu040 = false; }
         else if value == "68030" || value == "030" || value == "x68030" || value == "X68030" { opt.machine030 = true; opt.mpu040 = false; }
         else if value == "68040" || value == "040" || value == "x68040" || value == "X68040" { opt.machine030 = true; opt.mpu040 = true; }

@@ -253,6 +253,13 @@ fn load_rom30(sys_dir: const u8[:]) -> const u8[:] {
     return "";
 }
 
+// ウィンドウの CPU メニューで X68030 (68030 / 68040) を選べるか: iplrom30.dat (128 KB) と rom30.dat がある。
+fn rom30_files_ok(sys_dir: const u8[:]) -> bool {
+    var data: u8[>..] = [];
+    guard read_sys(sys_dir, "iplrom30.dat", data) && data.len >= 0x20000 else { return false; }   // C の x68k_mem_init と同じ名前
+    return (read_sys(sys_dir, "rom30.dat", data) || read_sys(sys_dir, "ROM30.DAT", data)) && data.len > 0x2000;
+}
+
 // リセットのとき: ROM30 がなければ IPL ROM の写しを置く。
 fn rom30_on_reset() {
     if !g_rom30_mirror_ipl { return; }

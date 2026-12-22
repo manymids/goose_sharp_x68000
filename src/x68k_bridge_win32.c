@@ -363,6 +363,24 @@ void host_run_ahead_changed(void) {
     run_ahead_check_menu();
 }
 
+/* CPU menu: 901 68000, 902 68030, 903 68040. The X68030 ones are grey without iplrom30.dat and
+ * rom30.dat; all three are grey while ARCL MCP drives the machine. */
+static HMENU g_cpu_menu = NULL;
+
+static void cpu_choice_check_menu(void) {
+    int i;
+    if (!g_cpu_menu) return;
+    for (i = 0; i < 3; i++) {
+        int ok = g_cpu_switchable && (i == 0 || g_cpu30_ok);
+        EnableMenuItem(g_cpu_menu, 901 + i, MF_BYCOMMAND | (ok ? MF_ENABLED : MF_GRAYED));
+    }
+    CheckMenuRadioItem(g_cpu_menu, 901, 903, 901 + g_cpu_choice, MF_BYCOMMAND);
+}
+
+void host_cpu_choice_changed(void) {
+    cpu_choice_check_menu();
+}
+
 void c_startup_error(void) {
     MessageBoxA(NULL, "Could not load the X68000 BIOS.\nPlace iplrom.dat (128 KiB) and cgrom.dat (768 KiB) in .\\keropi\nrelative to the working directory, or pass --system-dir PATH.\nSee README.md for setup.",
                 "Goose X68000 - BIOS setup", MB_OK | MB_ICONERROR);
@@ -375,6 +393,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             if (id >= 501 && id <= 500 + X68K_CPU_CLOCK_COUNT) {
                 c_set_cpu_mhz(k_cpu_clocks[id - 501]);
                 g_settings_changed = 1;
+                return 0;
+            }
+            if (id >= 901 && id <= 903) {
+                cpu_choice_request(id - 901);
                 return 0;
             }
             if (id >= 601 && id <= 605) {
@@ -711,6 +733,14 @@ bool win32_ui_init(X68kByteView title_bytes, int w, int h, int scale) {
     AppendMenuA(hMenuBar, MF_POPUP, (UINT_PTR)g_clock_menu, "&Clock");
     cpu_clock_check_menu();
 
+    // CPU: switching resets the machine (the X68030 ones need iplrom30.dat and rom30.dat)
+    g_cpu_menu = CreatePopupMenu();
+    AppendMenuA(g_cpu_menu, MF_STRING, 901, "68&000 (X68000)");
+    AppendMenuA(g_cpu_menu, MF_STRING, 902, "68&030 (X68030)");
+    AppendMenuA(g_cpu_menu, MF_STRING, 903, "68&040 (X68030 + 68040)");
+    AppendMenuA(hMenuBar, MF_POPUP, (UINT_PTR)g_cpu_menu, "C&PU");
+    cpu_choice_check_menu();
+
     // Run-ahead: show the screen N frames ahead to cut input lag
     g_ahead_menu = CreatePopupMenu();
     AppendMenuA(g_ahead_menu, MF_STRING, 601, "&Off");
@@ -852,6 +882,7 @@ void win32_ui_destroy(void) {
         g_hwnd = NULL;
     }
     g_clock_menu = NULL;
+    g_cpu_menu = NULL;
     g_ahead_menu = NULL;
     g_mouse_menu = NULL;
     g_mouse_captured = false;

@@ -234,6 +234,22 @@ static void save_sram_file(void) {
     fclose(f);
 }
 
+/* Switch the machine while running (the window's CPU menu): write back the old machine's SRAM, then
+ * load the IPL ROM and SRAM of the other one into the same buffers. The frontend resets afterwards. */
+int c_mem_switch_machine(int on030) {
+    int ipl_ok;
+    if (!g_mem_ready || !g_iplrom || !g_sram) return 0;
+    save_sram_file();
+    g_machine030 = on030 != 0;
+    ipl_ok = g_machine030 ? load_rom_file("iplrom30.dat", g_sys_dir, g_iplrom, IPL_SIZE) : 0;
+    if (!ipl_ok) ipl_ok = load_rom_file("iplrom.dat", g_sys_dir, g_iplrom, IPL_SIZE);
+    memset(g_sram, 0, SRAM_SIZE);
+    load_rom_file(sram_file_name(), g_sys_dir, g_sram, SRAM_SIZE);
+    stamp_sram_ram_size();
+    if (ipl_ok) stamp_ipl30();
+    return ipl_ok;
+}
+
 void x68k_mem_destroy(void) {
     save_sram_file();
     // Stop publications before dropping any borrowed array or scalar view.
@@ -474,6 +490,33 @@ int c_set_run_ahead(int frames) {
 
 int c_get_run_ahead(void) {
     return g_run_ahead;
+}
+
+/* CPU menu: 0 = 68000 (X68000), 1 = 68030, 2 = 68040 (both on the X68030). The frontend tells the
+ * host what is running and whether the X68030 ROMs are there; a pick waits for the frontend. */
+int g_cpu_choice = 0;
+int g_cpu30_ok = 0;
+int g_cpu_switchable = 0;
+static int g_cpu_request = -1;
+
+void c_set_cpu_choice(int choice, int rom30_ok, int switchable) {
+    g_cpu_choice = choice;
+    g_cpu30_ok = rom30_ok != 0;
+    g_cpu_switchable = switchable != 0;
+    g_cpu_request = -1;
+    host_cpu_choice_changed();
+}
+
+void cpu_choice_request(int choice) {
+    if (!g_cpu_switchable || choice < 0 || choice > 2 || choice == g_cpu_choice) return;
+    if (choice != 0 && !g_cpu30_ok) return;
+    g_cpu_request = choice;
+}
+
+int c_take_cpu_request(void) {
+    int r = g_cpu_request;
+    g_cpu_request = -1;
+    return r;
 }
 
 int win32_ui_get_command(void) {

@@ -41,8 +41,16 @@ extern int g_cpu_mhz;
 extern int g_run_ahead;
 int cpu_clock_index(int mhz);
 
+/* CPU menu (0 = 68000, 1 = 68030, 2 = 68040): what runs, whether the X68030 ROMs are there, whether
+ * the menu may switch now. A pick goes through cpu_choice_request. */
+extern int g_cpu_choice;
+extern int g_cpu30_ok;
+extern int g_cpu_switchable;
+void cpu_choice_request(int choice);
+
 /* Each host defines these: they show a changed setting in the host's menu, if it has one. */
 void host_cpu_clock_changed(void);
 void host_run_ahead_changed(void);
+void host_cpu_choice_changed(void);
 
 #endif
