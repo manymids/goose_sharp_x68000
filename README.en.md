@@ -133,7 +133,7 @@ To reset to defaults, quit the application and move the INI file aside under a d
 
 | Item | Implementation / Scope |
 |---|---|
-| CPU / RAM | Motorola 68000 (the X68030's 68030 with `--cpu 68030`), RAM 1 to 12 MB (default 12 MB). The X68030 takes 16 MB of expansion RAM with `--ext-mem` |
+| CPU / RAM | Motorola 68000 (the X68030's 68030 with `--cpu 68030`; the X68030 with a 68040 and its FPU with `--cpu 68040`), RAM 1 to 12 MB (default 12 MB). The X68030 takes 16 MB of expansion RAM with `--ext-mem` |
 | Clock | 10 / 16 / 25 / 33 / 50 / 66 / 75 / 100 / 150 / 200 / 250 MHz |
 | Video | TVRAM/GVRAM, CRTC, palette, sprites, BG, plane compositing |
 | Peripherals | MFP, FDC, DMAC, SASI, RTC (RP5C15) |
@@ -196,13 +196,28 @@ With `--cpu 68030` the emulator starts as an X68030. The CPU is the 68030 intege
 - **State:** the 68030 and PMMU state and the expansion RAM are part of saved states and of run-ahead. A state saved on a different machine (68000 / X68030) or with a different expansion RAM setting is refused.
 - **Debugger:** `arcl_registers` and the other tools show the registers in the 68000's form (SSP is whichever of ISP and MSP is in use). The disassembler is the 68000 one.
 
-The differences from arcl:
+The differences from arcl (the same with `--cpu 68040`):
 
 - Word and long accesses at odd addresses are split into bytes, as on the real machine. arcl returns 0 for such reads and drops such writes.
 - Writes to ROM are dropped. arcl changes the ROM contents.
 - arcl delays an MFP interrupt when the handler its vector points to is not ready yet; that workaround is not ported.
 - SCSI writes go to the image every 512 bytes. arcl writes everything once the whole transfer has arrived, so only a write that is cut short ends differently. A write past the end of the image is a write error (arcl grows the image file).
 - The only SCSI HDD is ID 0. arcl can put images on IDs 0-7.
+
+### 68040 (`--cpu 68040`)
+
+As in arcl, `--cpu 68040` is the X68030 machine with its CPU replaced by a 68040. The ROMs, devices, system port (`$E8E00B` still reads `$DC`), default clock (25 MHz) and `--ext-mem` are those of the X68030. The CPU is matched instruction by instruction against arcl's Musashi in 68040 mode.
+
+- **Integer unit:** the instruction table is the 68030's, plus the 68040's MOVE16, CINV, CPUSH and PFLUSH; PMOVE takes the F-line exception. MOVEC reads and writes the 68040 registers (TC, ITT0/1, DTT0/1, URP, SRP, MMUSR), and CAAR is an illegal instruction. Cycle counts are Musashi's 68040 table.
+- **MMU:** as in Musashi, addresses are translated whenever bit 15 of TC or the enable bit of an ITT/DTT is set (three-level tables with 4K/8K pages, no ATC). A failed table walk is not an exception: the address is used as is.
+- **Exceptions:** a bus error stacks Musashi's 7-word frame (the 68000's shape); an address error stacks format A.
+- **FPU:** Musashi's FPU (a subset of the 68881/68882) is ported: FMOVE (integer, single, double, extended and packed decimal), FINT, FINTRZ, FSQRT, FABS, FNEG, FGETEXP, FADD, FSUB, FMUL, FDIV, FSMUL and FSDIV (both kept at extended precision), FREM, FCMP, FTST, FMOVECR, FMOVE/FMOVEM of the control registers, FMOVEM (only the modes Musashi handles), FScc (Dn and (d16,An)), FBcc, and FSAVE/FRESTORE (an IDLE frame). Other instructions and addressing modes take the F-line exception, as in Musashi. The arithmetic is a rewrite of Musashi's SoftFloat (extended precision), always at 80-bit precision. The rounding mode changes only when FPCR is written with FMOVE, and only the condition codes of FPSR change. Packed decimal goes through a double (17 digits), as in Musashi.
+- **State:** the FPU and the 68040 MMU registers are part of saved states (state version 16). A 68030 state and a 68040 state do not load into each other.
+
+Where the 68040 differs from arcl:
+
+- Musashi's SoftFloat may never finish FDIV or FSQRT of an unnormal (a nonzero exponent with the integer bit clear). arcl and this emulator run the same arithmetic, so both hang.
+- With a digit of 10-15 in a packed decimal, or with a negative k-factor and a large exponent, arcl's result is undefined (it reads past the end of a C string). This emulator reads past the end as 0.
 
 ## ARCL MCP
 
@@ -356,8 +371,8 @@ arcl_windows_x68k_goose.exe [options] [disk-image]
 | `--dump-after-frames N` | Frame at which the screenshot is taken. Default is 1200 |
 | `--ram N` | Main RAM in MB (1 to 12). Default is 12. `arcl_windows_x68k` defaults to 2, so pass `--ram 2` to compare the two under the same conditions |
 | `--mercury` | Attach the Mercury Unit (PCM and YMF288 at `$ECC000`). `arcl_windows_x68k` always has it, so pass it to compare the two under the same conditions |
-| `--cpu 68000\|68030` | Machine. Default 68000. 68030 is the X68030 (see [X68030](#x68030---cpu-68030)) |
-| `--ext-mem` | Attach the X68030's expansion RAM (16 MB at `$01000000`) |
+| `--cpu 68000\|68030\|68040` | Machine. Default 68000. 68030 is the X68030; 68040 is the X68030 with a 68040 and its FPU (see [X68030](#x68030---cpu-68030)) |
+| `--ext-mem` | Attach the X68030's expansion RAM (16 MB at `$01000000`; 68030 or 68040) |
 | `--help` / `-h` | Show help and exit |
 
 Example of running headlessly for a fixed number of frames and saving a screenshot. When using `--no-window` outside of ARCL, you need either `--frames` or `--dump-frame`.
@@ -428,7 +443,8 @@ goose build src/test_core.goose -o ./test_core
 |---|---|
 | [src/main.goose](src/main.goose) / [src/launch_args.goose](src/launch_args.goose) | Startup, GUI/ARCL event loop / parsing launch arguments |
 | `src/m68k_*` | CPU instructions, MMU |
-| `src/m30_*` | The 68030 integer unit and PMMU, the X68030 bus (checked against Musashi with [tools/m30/](tools/m30/README.md)) |
+| `src/m30_*` | The 68030 and 68040 integer units and MMUs, the X68030 bus (checked against Musashi with [tools/m30/](tools/m30/README.md)) |
+| `src/m40_*` | The 68040 FPU, extended-precision arithmetic (SoftFloat), packed decimal conversion |
 | `src/x68k_mfp/fdc/dmac/sasi/rtc.goose` | Peripherals |
 | [src/x68k_dma_bus.goose](src/x68k_dma_bus.goose) | DMAC channel 1-3 transfers (through the MMU; the channel 0 FDC transfer lives in the MMU) |
 | [src/x68k_adpcm.goose](src/x68k_adpcm.goose) / [src/x68k_opm.goose](src/x68k_opm.goose) | ADPCM (MSM6258) / FM synthesis (YM2151, rewritten from fmgen) |
@@ -450,7 +466,7 @@ In the original development tree, release/debug CPU, device, save, lifecycle-man
 
 **This public-distribution layout does not include `test_*.goose`, the corresponding test `.build` files, `tools/architecture/`, or the development `ARCHITECTURE_*.md` files.** The verification described above was performed in the original development tree; it does not mean the same automated tests can be re-run from this folder alone.
 
-A unit test of the core that needs neither BIOS nor disk images is included as [src/test_core.goose](src/test_core.goose). It checks CPU flag computation and instruction execution, exceptions, the key map used for typing, the FDC command tables, DMAC registers the RTC calendar arithmetic, the disassembler's output, breakpoints, the drawing and state round trip of Sylvia and Olivia, the Mercury Unit's PCM, DMA and interrupt, and the X68030 bus and internal SCSI.
+A unit test of the core that needs neither BIOS nor disk images is included as [src/test_core.goose](src/test_core.goose). It checks CPU flag computation and instruction execution, exceptions, the key map used for typing, the FDC command tables, DMAC registers the RTC calendar arithmetic, the disassembler's output, breakpoints, the drawing and state round trip of Sylvia and Olivia, the Mercury Unit's PCM, DMA and interrupt, the X68030 bus and internal SCSI, and the 68040 FPU.
 
 ```powershell
 goose build .\src\test_core.goose -o .\test_core.exe
