@@ -38,7 +38,8 @@ let ::STATE_REWIND = state::Bank.Rewind;
 // v9: バスの失敗の種類 (MMU の fault) を enum にした。
 // v10: MMU に SCC (マウス) を足した。
 // v14: X68030 (68030、PMMU、拡張 RAM) を足した。v15: X68030 の内蔵 SCSI を MMU に足した。
-let ::STATE_VERSION = 15;
+// v16: 68040 (--cpu 68040) の MMU と FPU のレジスタを足した。
+let ::STATE_VERSION = 16;
 
 // blob の内訳。この順に並ぶ。
 struct BlobLayout {
@@ -114,6 +115,7 @@ struct X68kCheckpoint {
     version: i32 = 0,
     cpu: M68kCPU = M68kCPU {},
     machine030: bool = false,
+    mpu040: bool = false,
     cpu30: Cpu30 = Cpu30 {},
     pmmu30: m30::Pmmu30 = m30::Pmmu30 {},
     mmu: M68kMMU = M68kMMU {},
@@ -177,7 +179,7 @@ fn saved(bank: Bank, idx: i32) -> bool {
 fn record_ok(r: X68kCheckpoint&, blob: u8[:]) -> bool {
     let layout .= r.layout;
     if layout.ram_bytes != x68k_ram_limit() { return false; }
-    if r.machine030 != g_machine030 { return false; }
+    if r.machine030 != g_machine030 || r.mpu040 != g_mpu040 { return false; }
     if layout.ext_bytes != (if g_m30_ext_on { M30_EXT_BYTES } else { 0 }) { return false; }
     if c_cpu_mhz_ok(r.clock_mhz) == 0 { return false; }
     guard disk::state_ok(r.disk, layout.image_bytes) else { return false; }
@@ -230,6 +232,7 @@ fn capture(emu: X68kEmulator&, bank: Bank, idx: i32) -> bool {
     emu.commit_view();
     slot.cpu = emu.cpu;
     slot.machine030 = g_machine030;
+    slot.mpu040 = g_mpu040;
     slot.cpu30 = emu.cpu30;
     slot.pmmu30 = m30::g_pm;
     slot.mmu = emu.mmu;

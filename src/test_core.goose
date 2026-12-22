@@ -934,9 +934,13 @@ fn test_launch_args() {
     o = LaunchOptions {};
     check("args: --cpu 68000 is the default machine", launch::parse(["--cpu", "68000"], o) == "" && !o.machine030);
     o = LaunchOptions {};
-    check("args: --cpu rejects other CPUs", launch::parse(["--cpu", "68040"], o) == "--cpu must be 68000 or 68030\n");
+    check("args: --cpu 68040 is the X68030 with a 68040", launch::parse(["--cpu", "68040", "--ext-mem"], o) == "" && o.machine030 && o.mpu040 && o.ext_mem);
     o = LaunchOptions {};
-    check("args: --ext-mem needs the X68030", launch::parse(["--ext-mem"], o) == "--ext-mem needs --cpu 68030\n");
+    check("args: --cpu 68030 after 68040 drops the 68040", launch::parse(["--cpu", "68040", "--cpu", "68030"], o) == "" && o.machine030 && !o.mpu040);
+    o = LaunchOptions {};
+    check("args: --cpu rejects other CPUs", launch::parse(["--cpu", "68060"], o) == "--cpu must be 68000, 68030 or 68040\n");
+    o = LaunchOptions {};
+    check("args: --ext-mem needs the X68030", launch::parse(["--ext-mem"], o) == "--ext-mem needs --cpu 68030 or 68040\n");
     o = LaunchOptions {};
     check("args: --ram out of range", launch::parse(["--ram", "13"], o) == "--ram must be 1 to 12\n");
     o = LaunchOptions {};
@@ -1545,6 +1549,38 @@ fn test_m30_bus() {
     m.sysport_cputype = 0xFF;
 }
 
+// 68040 (--cpu 68040) の FPU: Musashi の FPU と同じ動き。細かな照合は tools/m30 の照合プログラムで行う。
+fn test_m40_fpu() {
+    fresh();
+    let m .= g_mmu;
+    m30::bus_clear_fault(m);
+    m30::select_cpu(true);
+    var c = Cpu30 {};
+    c.sr = 0x2700;
+    c.a[7] = 0x8000;
+    c.pc = 0x2000;
+    c.a[0] = 0x3000;
+    // FMOVECR #$32 (1.0),FP0 / FADD.X FP0,FP0 / FMOVE.L FP0,D0 / FSQRT.X FP0,FP1 / FMOVE.P FP0,(A0){#2} / FBEQ.W
+    let code: u32[] = [0xF200, 0x5C32, 0xF200, 0x0022, 0xF200, 0x6000, 0xF200, 0x0084, 0xF210, 0x6C02, 0xF281, 0x0010];
+    for i in code.len { m30::bus_w16(m, 0x2000 + 2 * (i as! u32), code[i]); }
+    for i in 3 { m30::step(c, m); }
+    check_eq("m40 fpu: 1.0 + 1.0 stored as a long is 2", c.d[0], 2);
+    m30::step(c, m);
+    check("m40 fpu: FSQRT of 2.0 is the extended sqrt(2)", c.fp_hi[1] == 0x3FFF && c.fp_lo[1] == 0xB504F333F9DE6484);
+    m30::step(c, m);
+    check("m40 fpu: FMOVE.P writes 2.E+00 as packed decimal",
+        m30::bus_r32(m, 0x3000) == 0x00000002 && m30::bus_r32(m, 0x3004) == 0 && m30::bus_r32(m, 0x3008) == 0);
+    let pc = c.pc;
+    m30::step(c, m);
+    check_eq("m40 fpu: FBEQ is not taken for a nonzero result", c.pc, pc + 4);
+    c.pc = 0x2000;
+    m30::bus_w16(m, 0x2000, 0xF000);   // 68040 に PMOVE はない: F ライン例外
+    m30::bus_w32(m, 0x2C, 0x4000);
+    m30::step(c, m);
+    check_eq("m40 fpu: an unhandled coprocessor op takes the F-line vector", c.pc, 0x4000);
+    m30::select_cpu(false);
+}
+
 fn test_mercury() {
     fresh();
     mcry::set_enabled(false);
@@ -1647,6 +1683,7 @@ fn main() {
     test_olivia();
     test_mercury();
     test_m30_bus();
+    test_m40_fpu();
     test_spc030();
     print(g_checks - g_failures, " / ", g_checks, " checks passed");
     if g_failures > 0 { exit(1); }

@@ -31,6 +31,8 @@ namespace emu;
 
 // X68030 (--cpu 68030): CPU は 68030 (m30_cpu)、ROM と機器は X68030 のもの。
 var ::g_machine030: bool = false;
+// --cpu 68040: X68030 の機械で CPU を 68040 (FPU 付き) にする。システムポートは X68030 のまま ($DC)。
+var ::g_mpu040: bool = false;
 
 
 struct X68kEmulator {
@@ -77,7 +79,7 @@ fn active(emu: X68kEmulator&) -> bool {
 }
 
 fn init(emu: X68kEmulator&) {
-    m30::init_tables();
+    m30::select_cpu(g_machine030 && g_mpu040);
     emu.session = X68kSession {};
     assert(emu.bind());
     emu.mmu.fm.power_on();

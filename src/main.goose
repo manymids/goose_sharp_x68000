@@ -40,9 +40,9 @@ fn print_help() {
         "  --dump-after-frames N  Screenshot frame (default: 1200)\n",
         "  --ram N              Main RAM in MB, 1-12 (default: 12)\n",
         "  --mercury            Attach a Mercury Unit at $ECC000 (PCM, YMF288)\n",
-        "  --cpu 68000|68030    Machine: X68000 (default) or X68030 (iplrom30.dat, rom30.dat, sram030.dat;\n",
-        "                       default clock 25)\n",
-        "  --ext-mem            X68030 only: 16 MB expansion RAM at $01000000 (TS-6BE16)\n",
+        "  --cpu 68000|68030|68040  Machine: X68000 (default) or X68030 (iplrom30.dat, rom30.dat, sram030.dat;\n",
+        "                       default clock 25). 68040: the X68030 with a 68040 and its FPU\n",
+        "  --ext-mem            X68030 / 68040 only: 16 MB expansion RAM at $01000000 (TS-6BE16)\n",
         "  --help               Show this help\n",
         "No default disk. GUI preferences: arcl_windows_x68k_goose.ini in the working directory\n"));
 }
@@ -62,7 +62,7 @@ fn print_banner(content_path: const u8[:], sys_dir: const u8[:]) {
     print("CPU, devices and sound in Goose; host (Win32 or SDL2) in C");
     print("Content Disk : ", content_path);
     print("System ROMs  : ", sys_dir);
-    print("Machine      : ", if g_machine030 { if g_m30_ext_on { "X68030 (68030, 16 MB expansion RAM)" } else { "X68030 (68030)" } } else { "X68000 (68000)" });
+    print("Machine      : ", if g_machine030 { if g_mpu040 { if g_m30_ext_on { "X68030 (68040, 16 MB expansion RAM)" } else { "X68030 (68040)" } } else if g_m30_ext_on { "X68030 (68030, 16 MB expansion RAM)" } else { "X68030 (68030)" } } else { "X68000 (68000)" });
     print("Clock / RAM  : ", c_get_cpu_mhz(), " MHz / ", x68k_ram_limit() / 1048576, " MB");
     print("Floppy Loaded: ", if disk::fd_loaded(0) { "Yes" } else { "No" });
     print("-------------------------------------------------");
@@ -371,6 +371,7 @@ fn main() {
     }
     mcry::set_enabled(opt.mercury);
     g_machine030 = opt.machine030;
+    g_mpu040 = opt.machine030 && opt.mpu040;
     g_m30_ext_on = opt.machine030 && opt.ext_mem;
     c_set_machine030(if opt.machine030 { 1 } else { 0 }); // IPL ROM と SRAM のファイル名
     if opt.machine030 { g_hdd_limit = HDD_MAX_SCSI_BYTES; } // HDD は内蔵 SCSI の 512 バイトのセクタ
