@@ -2,7 +2,7 @@
 //
 // 1 件は 2 つの部分からなる。
 //   X68kCheckpoint   大きさの決まった状態 (CPU、MMU とその中の各デバイス、ディスクドライブ)
-//   blob             大きさが実行時に決まるバイト列。RAM、SRAM、FD0、FD1、HDD のイメージ、Sylvia の状態をこの順に並べたもの
+//   blob             大きさが実行時に決まるバイト列。RAM、SRAM、FD0、FD1、HDD のイメージ、Sylvia と Olivia の状態をこの順に並べたもの
 // blob は 1 つのスライスプールから切り出す。巻き戻しのように保存と破棄を繰り返しても、
 // 空いた区間が次の保存に使い回される。
 import std;
@@ -16,6 +16,7 @@ import .x68k_rom;
 import .x68k_disk;
 import .x68k_input;
 import .x68k_sylvia;
+import .x68k_olivia;
 namespace state;
 
 // チェックポイントの置き場所の種類: 保存スロット、名前付きのスナップショット、巻き戻し。
@@ -32,13 +33,13 @@ let ::STATE_REWIND = state::Bank.Rewind;
 // 版の違う記録は読めない。
 // v9: バスの失敗の種類 (MMU の fault) を enum にした。
 // v10: MMU に SCC (マウス) を足した。
-let ::STATE_VERSION = 11;
+let ::STATE_VERSION = 12;
 
 // blob の内訳。この順に並ぶ。
 struct BlobLayout {
     ram_bytes: i64 = 0,
     image_bytes: i64[DISK_IMAGES] = [0; DISK_IMAGES],
-    native_bytes: i64 = 0,   // Sylvia の状態 (syl::save_into)
+    native_bytes: i64 = 0,   // Sylvia と Olivia の状態 (native_save)
 }
 
 let SECTION_RAM = 0;
@@ -46,6 +47,32 @@ let SECTION_SRAM = 1;
 let SECTION_IMAGES = 2; // ここから DISK_IMAGES 個
 let SECTION_NATIVE = 5;
 let SECTIONS = 6;
+
+// 拡張機器 (Sylvia、Olivia) の状態。それぞれの直列化を 1 つずつのイメージにして並べる。
+fn native_save(out: u8[>..]&) {
+    var a: u8[>..] = [];
+    syl::save_into(a);
+    to_bytes(a, out);
+    var b: u8[>..] = [];
+    n3d::save_into(b);
+    to_bytes(b, out);
+}
+
+// 中身が正しければ true。apply のときだけ状態を置き換える (どちらかが悪ければどちらも変えない)。
+fn native_load(data: const u8[:], apply: bool) -> bool {
+    let end1, ok1 = syl::image_end(data, 0);
+    guard ok1 else { return false; }
+    let end2, ok2 = syl::image_end(data, end1);
+    guard ok2 && end2 == data.len else { return false; }
+    var a, oka = from_bytes<u8[>..]>(data[..end1]);
+    var b, okb = from_bytes<u8[>..]>(data[end1..end2]);
+    guard oka && okb && syl::load_from(a[..], false) && n3d::load_from(b[..], false) else { return false; }
+    if apply {
+        syl::load_from(a[..], true);
+        n3d::load_from(b[..], true);
+    }
+    return true;
+}
 
 fn section_bytes(layout: BlobLayout&, which: i64) -> i64 {
     if which == SECTION_RAM { return layout.ram_bytes; }
@@ -134,7 +161,7 @@ fn record_ok(r: X68kCheckpoint&, blob: u8[:]) -> bool {
     if c_cpu_mhz_ok(r.clock_mhz) == 0 { return false; }
     guard disk::state_ok(r.disk, layout.image_bytes) else { return false; }
     guard blob.len == total_bytes(layout) else { return false; }
-    return syl::load_from(section(layout, blob, SECTION_NATIVE), false);
+    return native_load(section(layout, blob, SECTION_NATIVE), false);
 }
 
 fn validate(bank: Bank, idx: i32) -> bool {
@@ -161,7 +188,7 @@ fn capture(emu: X68kEmulator&, bank: Bank, idx: i32) -> bool {
     if at < 0 { return false; }
 
     var native: u8[>..] = [];
-    syl::save_into(native);
+    native_save(native);
     var layout = BlobLayout { ram_bytes: x68k_ram_limit(), native_bytes: native.len };
     for which in DISK_IMAGES { layout.image_bytes[which] = disk::image_bytes(which); }
 
@@ -202,7 +229,7 @@ fn restore(emu: X68kEmulator&, bank: Bank, idx: i32) -> bool {
     copy_into(g_sram[..], section(layout, blob, SECTION_SRAM));
     disk::restore(slot.disk, section(layout, blob, SECTION_IMAGES), section(layout, blob, SECTION_IMAGES + 1),
         section(layout, blob, SECTION_IMAGES + 2));
-    syl::load_from(section(layout, blob, SECTION_NATIVE), true);
+    native_load(section(layout, blob, SECTION_NATIVE), true);
     emu.cpu = slot.cpu;
     emu.mid_frame = false;   // 保存した状態はフレームの境目から続ける
     emu.break_skip = false;
@@ -254,7 +281,7 @@ fn total(bank: Bank) -> i64 {
 // ファイルは次の 3 つを並べたもの:
 //   1. StateFileHeader 1 件   種別、版、後続 2 つの大きさとチェックサム
 //   2. X68kCheckpoint 1 件    大きさの決まった状態
-//   3. blob                   RAM、SRAM、FD / HDD イメージ、Sylvia の状態。ファイルの終わりまで
+//   3. blob                   RAM、SRAM、FD / HDD イメージ、Sylvia と Olivia の状態。ファイルの終わりまで
 // 1 と 2 は to_bytes で書き、from_bytes で読む。from_bytes は長さや enum のタグを確かめてから
 // 値にするので、壊れたファイルから不正な状態は入らない。内容の改変は検出しないため、
 // チェックサムを自前で持つ。値の範囲は record_ok で確かめる。

@@ -19,6 +19,8 @@ import .x68k_state;
 import .x68k_input;
 import .x68k_session;
 import .x68k_break;
+import .x68k_olivia;
+import os;
 namespace mcp;
 
 var ::g_console_cols: i32 = 0;
@@ -197,7 +199,7 @@ fn tool_layer(name: const u8[:]) -> i32 {
     if name == "arcl_screenshot" || name == "arcl_joypad" || name == "arcl_mouse" || name == "arcl_key" || name == "arcl_clear_input" || name == "arcl_input_state" || name == "arcl_type" || name == "arcl_input_macro" || name == "arcl_audio_record" { return MCP_LAYER_L0; }
     if name == "arcl_console_read" || name == "arcl_mount" || name == "arcl_command" || name == "arcl_host_dir" { return MCP_LAYER_L1; }
     if name == "arcl_registers" || name == "arcl_run_ahead" || name == "arcl_read_mem" || name == "arcl_write_mem" || name == "arcl_write_registers" || name == "arcl_step" || name == "arcl_disasm" || name == "arcl_breakpoint" || name == "arcl_stack" { return MCP_LAYER_L2; }
-    if name == "arcl_video" || name == "arcl_palette" || name == "arcl_sprites" || name == "arcl_dma" || name == "arcl_irq" || name == "arcl_vram" || name == "x68k_opm" { return MCP_LAYER_L3; }
+    if name == "arcl_video" || name == "arcl_palette" || name == "arcl_sprites" || name == "arcl_dma" || name == "arcl_irq" || name == "arcl_vram" || name == "x68k_opm" || name == "x68k_n3d" { return MCP_LAYER_L3; }
     if name == "arcl_snapshot" || name == "arcl_rewind" || name == "arcl_speed" { return MCP_LAYER_L4; }
     return 0;
 }
@@ -1324,6 +1326,7 @@ fn tools_list(id_buf: const u8[:]) {
         resp.append(",{\"name\":\"arcl_irq\",\"description\":\"Read MFP and IOC interrupt state\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}");
         resp.append(",{\"name\":\"arcl_vram\",\"description\":\"Read GVRAM or TVRAM bytes\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"region\":{\"type\":\"string\"}}}}");
         resp.append(",{\"name\":\"x68k_opm\",\"description\":\"Read the OPM write shadow\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}");
+        resp.append(",{\"name\":\"x68k_n3d\",\"description\":\"X68000-specific L3 Observation. The native 3D extension (Olivia, MMIO 0xeb5000): last_frame gives polys_drawn and pixels_drawn for the frame last drawn, after near-plane clipping and backface culling, and overdraw_x100 = pixels_drawn / viewport area x100. Also reports the viewport and z-buffer, projection (center, focal Q8.8, near Q16.16), light, fog, the 3x4 Q16.16 view matrix and every loaded model slot. timing counts PRESENTs consumed by the rasterizer; host metrics reset on load. N3D is in the save state. Does not advance the machine.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}}");
     }
     if (g_mcp_layers & MCP_LAYER_L4) != 0 {
         resp.append(",{\"name\":\"arcl_snapshot\",\"description\":\"Named in-memory snapshots\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\"},\"snapshot_name\":{\"type\":\"string\"}}}}");
@@ -2245,6 +2248,62 @@ fn tool_opm(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:]) {
     write_object(id_buf, obj);
 }
 
+// x68k_n3d: Olivia の状態 (arcl_windows_x68k の handle_n3d と同じ形)
+fn tool_n3d(emu: X68kEmulator&, id_buf: const u8[:]) {
+    let d .= g_n3d;
+    let pf .= g_n3d_perf;
+    var obj: u8[>..] = [];
+    // 1 秒以上更新がなければ、更新の速さは 0 と見なす
+    let now_us = (clock_ns() / 1000) as u64;
+    let update_fps = if pf.last_update_us != 0 && now_us - pf.last_update_us > 1000000 { 0.0 } else { pf.update_fps };
+    format(obj, "{\"timing\":{\"emulated_us\":", d.time_ns / 1000, ",\"submitted\":", d.submitted, ",\"displayed\":", d.displayed,
+        ",\"superseded\":", d.superseded);
+    let ms: f64[6] = [update_fps, pf.emulated_fps, pf.last_interval_ms, pf.max_interval_ms, pf.raster_ms, pf.max_raster_ms];
+    let names: const u8[:][6] = ["update_fps", "emulated_fps", "last_interval_ms", "max_interval_ms", "raster_ms", "max_raster_ms"];
+    for i in 6 {
+        format(obj, ",\"", names[i], "\":");
+        append_fixed(obj, (ms[i] * 1000.0 + 0.5) as! i64, 3);
+    }
+    let dbg: u32 = ((d.regs[0x60] as u32) << 8) | (d.regs[0x61]);
+    let polys: u32 = ((d.regs[0x44] as u32) << 24) | ((d.regs[0x45] as u32) << 16) | ((d.regs[0x46] as u32) << 8) | (d.regs[0x47]);
+    let pixels: u32 = ((d.regs[0x48] as u32) << 24) | ((d.regs[0x49] as u32) << 16) | ((d.regs[0x4A] as u32) << 8) | (d.regs[0x4B]);
+    let vp_w = d.vp_x1 - d.vp_x0;
+    let vp_h = d.vp_y1 - d.vp_y0;
+    let area: i64 = (vp_w as i64) * (vp_h);
+    format(obj, "},\"debug_flags\":", dbg, ",\"last_frame\":{\"polys_drawn\":", polys, ",\"pixels_drawn\":", pixels,
+        ",\"overdraw_x100\":", if area > 0 { (pixels as i64) * 100 / area } else { 0 },
+        ",\"items_presented\":", d.present_hdr.count, ",\"items_queued\":", d.queue_hdr.count,
+        ",\"uses_present\":", if d.uses_present { "true" } else { "false" },
+        ",\"cleared\":", if d.present_hdr.do_clear { "true" } else { "false" }, ",\"clear_color\":", d.present_hdr.clear_color, "}");
+    format(obj, ",\"viewport\":{\"x\":", d.vp_x0, ",\"y\":", d.vp_y0, ",\"w\":", vp_w, ",\"h\":", vp_h, ",\"z_buffer\":",
+        if d.z_enable { "true" } else { "false" }, "}");
+    format(obj, ",\"projection\":{\"center_x\":", d.proj_cx, ",\"center_y\":", d.proj_cy, ",\"focal_q8\":", d.proj_dist,
+        ",\"near_q16\":", d.proj_near, "}");
+    format(obj, ",\"light\":{\"x_q14\":", (d.light[0] * 16384.0) as! i32, ",\"y_q14\":", (d.light[1] * 16384.0) as! i32,
+        ",\"z_q14\":", (d.light[2] * 16384.0) as! i32, ",\"ambient\":", d.ambient, "}");
+    format(obj, ",\"fog\":{\"color\":", d.fog_color, ",\"near_q16\":", d.fog_near, ",\"far_q16\":", d.fog_far, ",\"enabled\":",
+        if d.fog_far > d.fog_near { "true" } else { "false" }, "}");
+    format(obj, ",\"view_slot\":", d.view_slot, ",\"view_matrix\":[");
+    for i in 12 {
+        if i != 0 { obj.append(","); }
+        format(obj, d.mats[d.view_slot].m[i]);
+    }
+    obj.append("],\"models\":[");
+    var first = true;
+    for i in N3D_MAX_MODELS {
+        let m .= d.models[i];
+        if !m.used { continue; }
+        if !first { obj.append(","); }
+        first = false;
+        format(obj, "{\"slot\":", i, ",\"verts\":", m.nverts, ",\"faces\":", m.nfaces, ",\"radius\":", m.radius, ",\"two_sided\":",
+            if (m.flags & 1) != 0 { "true" } else { "false" }, "}");
+    }
+    obj.append("]");
+    append_machine(obj, emu, 0, false, true);
+    obj.append("}");
+    write_object(id_buf, obj);
+}
+
 fn tool_palette(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:]) {
     var obj: u8[>..] = [];
     obj.append("{\"graphic\":");
@@ -2313,6 +2372,10 @@ fn inspect_call(emu: X68kEmulator&, tool_name: const u8[:], args: const u8[:], i
     }
     if tool_name == "x68k_opm" {
         tool_opm(emu, args, id_buf);
+        return true;
+    }
+    if tool_name == "x68k_n3d" {
+        tool_n3d(emu, id_buf);
         return true;
     }
     if tool_name == "arcl_palette" {

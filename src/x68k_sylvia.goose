@@ -114,9 +114,19 @@ var ::g_syl_pix: u16[>..] = [];
 var g_draw_calls: i64 = 0;
 var g_pixels_drawn: i64 = 0;
 
+// arr[at..at + src.len] に src を置く。足りなければ伸ばす。縮めることはしない (使っている長さは
+// 呼ぶ側が持つ)。グローバルの配列を縮めると、そのあいだに生きている参照を壊しうるため。
+fn put_at<T>(arr: T[>..]&, at: i64, src: const T[:]) {
+    var k: i64 = 0;
+    while k < src.len && at + k < arr.len {
+        arr[at + k] = src[k];
+        k += 1;
+    }
+    if k < src.len { arr.append(src[k..]); }
+}
+
 fn reset() {
-    g_syl = Device {};
-    g_syl_pix.clear();
+    g_syl = Device {};   // pix_used = 0。画素の配列は縮めない
 }
 
 // スプライトのスロットか、描画キューにまだ何かある
@@ -154,8 +164,7 @@ fn compact() {
             s.cap = n;
         }
     }
-    g_syl_pix.clear();
-    g_syl_pix.append(fresh[..]);
+    put_at(g_syl_pix, 0, fresh[..]);
     g_syl.pix_used = fresh.len;
     g_syl.pix_garbage = 0;
 }
@@ -181,7 +190,11 @@ fn reshape(id: i32, w: i32, h: i32) {
         if g_syl.pix_garbage > 0 && g_syl.pix_garbage * 2 > g_syl.pix_used { compact(); }
         off = g_syl.pix_used;
         cap = n;
-        g_syl_pix.resize(off + n, 0);
+        if off + n > g_syl_pix.len {
+            var zeros: u16[>..] = [];
+            zeros.resize(off + n - g_syl_pix.len, 0);
+            g_syl_pix.append(zeros[..]);
+        }
         g_syl.pix_used = off + n;
     }
     fill(g_syl_pix[off..off + n], 0);
@@ -617,8 +630,7 @@ fn load_from(data: const u8[:], apply: bool) -> bool {
         items_ok(d.pending[..], d.pending_count, SYL_PENDING) else { return false; }
     if apply {
         g_syl = d;
-        g_syl_pix.clear();
-        g_syl_pix.append(pix[..]);
+        put_at(g_syl_pix, 0, pix[..]);
     }
     return true;
 }

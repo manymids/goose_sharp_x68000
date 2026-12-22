@@ -13,6 +13,7 @@ import .x68k_scc;
 import .x68k_opm;
 import .x68k_break;
 import .x68k_sylvia;
+import .x68k_olivia;
 namespace mmu;
 
 let ::ADDR_MASK = 0x00FFFFFF; // 68000 のアドレスバスは 24 bit
@@ -474,6 +475,7 @@ let PAGE_PIA: u32 = 0x74D;       // $E9A000 8255 (ジョイスティック、ADP
 let PAGE_IOC: u32 = 0x74E;       // $E9C000 IOC (割り込みの状態とベクタ)
 let PAGE_XAREA: u32 = 0x757;     // $EAE000 拡張 RAM のエリアセット ($EAFF81-$EAFF89)
 let PAGE_SPRITE: u32 = 0x758;    // $EB0000 スプライト ($EB0000-$EB07FF) と BG レジスタ ($EB0800-$EB081F)
+let PAGE_OLIVIA: u32 = 0x75A;    // $EB4000 Olivia (ネイティブ 3D、$EB5000-$EB5FFF)
 let PAGE_SYLVIA: u32 = 0x75B;    // $EB6000 Sylvia (ネイティブスプライト、$EB7000-$EB7FFF)
 
 // 区画の先頭から 256 バイトだけで応答する機器かどうか。
@@ -555,6 +557,7 @@ fn io_read8(mmu: M68kMMU&, a: u32) -> u8 {
             if a < 0xEB0820 { return mmu.bgreg[a & 0x1F]; }
             return 0;
         },
+        PAGE_OLIVIA => { return if a >= 0xEB5000 { n3d::read(a) } else { 0 }; },
         PAGE_SYLVIA => { return if a >= 0xEB7000 { syl::read(a) } else { 0 }; },
         _ => {},
     }
@@ -839,6 +842,7 @@ fn io_write8(mmu: M68kMMU&, a: u32, val: u8) {
             if a < 0xEB0800 { mmu.sprite[a & 0x7FF] = val; }
             else if a < 0xEB0820 { mmu.bgreg[a & 0x1F] = val; }
         },
+        PAGE_OLIVIA => { if a >= 0xEB5000 { n3d::write(a, val); } },
         PAGE_SYLVIA => { if a >= 0xEB7000 { syl::write(a, val); } },
         _ => {
             if a >= 0xEB8000 && a < 0xEC0000 { mmu.write_bgram((a - 0xEB8000) as i32, val); }

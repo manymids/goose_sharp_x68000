@@ -142,15 +142,29 @@ To reset to defaults, quit the application and move the INI file aside under a d
 | Audio | YM2151 / ADPCM mixing, Win32 waveOut (Windows) / SDL2 (Linux) output |
 | Screenshots | BMP / PNG output |
 | Save states | In-process regular slots, named snapshots, and rewind |
-| Extensions (arcl_windows_x68k compatible) | Sylvia (native sprites, `$EB7000`) |
+| Extensions (arcl_windows_x68k compatible) | Sylvia (native sprites, `$EB7000`), Olivia (native 3D, `$EB5000`) |
 
 For disk arguments on the command line, `.hdf` / `.hds` are treated as an HDD, and everything else as a floppy. Writes the guest performs to a disk are kept in memory and are not written back to the original image file. GUI settings only remember the media selection; the file itself is re-read from disk the next time the emulator starts.
 
-## Sylvia (native sprites)
+## Sylvia and Olivia (native sprites and native 3D)
+
+Two of arcl_windows_x68k's extension devices sit at the same addresses here. They are specified in arcl_windows_x68k's `Sylvia_Sprite_Engine_Spec.md` and `Olivia_Polygon_Engine_Spec.md`. Both are drawn over the screen at the end of each frame, Olivia's 3D first (behind) and Sylvia's sprites on top. Their state is part of saved states and of run-ahead.
+
+### Sylvia (native sprites)
 
 This is the same device as arcl_windows_x68k's native sprites at `$EB7000`-`$EB7FFF`. A game copies RGB565 pictures from RAM into slots (256 of them, each up to 512x512) and queues them with a position, scale (8.8), rotation, flips, alpha and a blend mode (normal, add, subtract, multiply). At the end of each frame the queue is drawn in Z order over the whole screen. Once the game uses CONTROL `$40` (PRESENT), the last presented frame is drawn until the next one. The register layout is summarised at the top of [src/x68k_sylvia.goose](src/x68k_sylvia.goose). The slots and queues are part of a saved state.
 
 It was checked pixel by pixel against arcl_windows_x68k's C code given the same register writes (rotation, scaling, flips, alpha, blending, PRESENT and STATUS reads included). There is one difference. When the game itself writes `$20` (draw the queue) to CONTROL, the queue at that moment is kept and drawn at the end of the frame, so replacing or deleting a picture later in the same frame changes what is drawn. arcl (px68k) draws it at once, and whether it stays depends on which scan lines are redrawn afterwards.
+
+### Olivia (native 3D, N3D)
+
+This is the polygon engine at `$EB5000`-`$EB5FFF`. A game loads models (vertices and faces) from RAM, sets up 16 matrices (Q16.16), the projection, a light and fog, and queues models, lists of draw items, and screen-space polygons and lines. The queue is drawn at the end of the frame with a 24-bit Z buffer. Point transformation (`$20`) writes its results to RAM. The L3 tool `x68k_n3d` shows the polygon and pixel counts of the last frame drawn, the viewport, projection, light, fog, view matrix and loaded models.
+
+It was given the same command sequences as arcl_windows_x68k's C code in 260 scenarios (models, matrices, projection, light, fog, primitives, draw items, point transformation, PRESENT and more), and the screens, registers and RAM results match. There are three differences:
+
+- When the game itself writes `$42` (draw) to CMD, the frame is drawn at the end of the frame, as with Sylvia, so POLY_COUNT and PIXEL_COUNT also change at the end of the frame.
+- TIME_US (the time latched by `$43`) advances each frame by that frame's actual length. arcl advances it by a fixed frame rate per display mode.
+- Drawing with or storing an out-of-range matrix slot (16 or more) uses an uninitialised matrix in arcl. Here it uses a zero matrix.
 
 ## ARCL MCP
 
@@ -183,7 +197,7 @@ The layers exposed by default are L0 and L1. To use debugging, device observatio
 | Input / Display (L0) | `arcl_key`, `arcl_type`, `arcl_joypad`, `arcl_mouse`, `arcl_clear_input`, `arcl_input_state`, `arcl_input_macro`, `arcl_screenshot` |
 | Console (L1) | `arcl_console_read`, `arcl_command`, `arcl_mount` |
 | Debugging (L2) | `arcl_registers`, `arcl_read_mem`, `arcl_write_mem`, `arcl_step`, `arcl_breakpoint`, `arcl_disasm`, `arcl_run_ahead` |
-| Device observation (L3) | `arcl_video`, `arcl_irq`, `arcl_dma`, `arcl_vram`, `x68k_opm` |
+| Device observation (L3) | `arcl_video`, `arcl_irq`, `arcl_dma`, `arcl_vram`, `x68k_opm`, `x68k_n3d` |
 | Save state | `arcl_save_state`, `arcl_load_state` (with `path`, save to / restore from a file), `arcl_snapshot` / `arcl_rewind` (L4) |
 
 A state file is about 16 MB plus the size of the inserted FD/HDD images (about 56 MB with a 40 MB HDD). It contains the media, so loading one needs no disk image. It can be read only by the build that wrote it. A damaged file, or one from another version, is refused with a reason and leaves the machine untouched.
@@ -381,7 +395,7 @@ goose build src/test_core.goose -o ./test_core
 | [src/x68k_emu.goose](src/x68k_emu.goose) | Frame progression and shared reset logic |
 | [src/x68k_state.goose](src/x68k_state.goose) | Shared save logic for regular saves, snapshots, and rewind, including the copies of RAM and the disk images |
 | [src/x68k_session.goose](src/x68k_session.goose) / [src/x68k_input.goose](src/x68k_input.goose) | Shared execution control and input handling across frontends |
-| [src/x68k_sylvia.goose](src/x68k_sylvia.goose) | Sylvia (native sprites, `$EB7000`) |
+| [src/x68k_sylvia.goose](src/x68k_sylvia.goose) / [src/x68k_olivia.goose](src/x68k_olivia.goose) | Sylvia (native sprites, `$EB7000`) / Olivia (native 3D, `$EB5000`) |
 | [src/x68k_break.goose](src/x68k_break.goose) | The breakpoint and watchpoint table |
 | [src/mcp_server.goose](src/mcp_server.goose) / [src/mcp_args.goose](src/mcp_args.goose) | JSON-RPC parsing, exposed tools, responses / reading tool arguments |
 | [src/x68k_config.goose](src/x68k_config.goose) | GUI INI handling. Independent of machine save states |
@@ -393,14 +407,14 @@ In the original development tree, release/debug CPU, device, save, lifecycle-man
 
 **This public-distribution layout does not include `test_*.goose`, the corresponding test `.build` files, `tools/architecture/`, or the development `ARCHITECTURE_*.md` files.** The verification described above was performed in the original development tree; it does not mean the same automated tests can be re-run from this folder alone.
 
-A unit test of the core that needs neither BIOS nor disk images is included as [src/test_core.goose](src/test_core.goose). It checks CPU flag computation and instruction execution, exceptions, the key map used for typing, the FDC command tables, DMAC registers the RTC calendar arithmetic, the disassembler's output, breakpoints, and Sylvia's drawing and state round trip.
+A unit test of the core that needs neither BIOS nor disk images is included as [src/test_core.goose](src/test_core.goose). It checks CPU flag computation and instruction execution, exceptions, the key map used for typing, the FDC command tables, DMAC registers the RTC calendar arithmetic, the disassembler's output, breakpoints, and the drawing and state round trip of Sylvia and Olivia.
 
 ```powershell
 goose build .\src\test_core.goose -o .\test_core.exe
 .\test_core.exe
 ```
 
-It prints `496 / 496 checks passed` when everything passes, and reports each failure and exits with status 1 otherwise. Building with `--debug` also enables the overflow and range checks.
+It prints `508 / 508 checks passed` when everything passes, and reports each failure and exits with status 1 otherwise. Building with `--debug` also enables the overflow and range checks.
 
 ## Troubleshooting and known limitations
 

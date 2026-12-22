@@ -20,6 +20,7 @@ import .x68k_rom;
 import .x68k_session_types;
 import .x68k_break;
 import .x68k_sylvia;
+import .x68k_olivia;
 namespace emu;
 
 
@@ -79,6 +80,7 @@ fn reset(emu: X68kEmulator&) {
     emu.cpu = M68kCPU {};
     emu.mmu.init();
     syl::reset();
+    n3d::reset();
     x68k_sram_set_write_enable(0);
     c_machine_reset_devices();
     emu.mmu.fm.machine_reset();
@@ -390,6 +392,8 @@ fn run_frame(emu: X68kEmulator&) {
         emu.mmu.mfp.hsync_start = (((emu.mmu.crtc_regs[CRTC_R01_LO] as i32) + 1) * hsync_clk) / (htotal + 1);
         emu.mmu.mfp.hsync_end = hsync_clk;
 
+        // Olivia の時刻をこのフレームの長さ (0.1 us 単位から ns) だけ進める
+        n3d::tick((emu.mf_frame_len10 as u64) * 100);
         emu.ppu.begin_frame(emu.mmu);
         emu.mf_vline = 0;
         emu.mf_clk_count = 0;
@@ -444,7 +448,8 @@ fn run_frame(emu: X68kEmulator&) {
     }
     emu.mid_frame = false;
 
-    // フレーム末: Sylvia のスプライトを画面の最前面に重ねる (描いたときの画面の大きさで)
+    // フレーム末: Olivia の 3D、その上に Sylvia のスプライトを重ねる (描いたときの画面の大きさで)
+    n3d::flush(emu.ppu.fb[..], emu.ppu.screen_w, emu.ppu.screen_h);
     syl::flush(emu.ppu.fb[..], emu.ppu.screen_w, emu.ppu.screen_h);
 
     fast_clear(emu, is_31k);

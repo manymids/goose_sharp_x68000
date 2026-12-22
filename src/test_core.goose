@@ -26,6 +26,7 @@ import .x68k_scc;
 import .x68k_bridge;
 import .x68k_break;
 import .x68k_sylvia;
+import .x68k_olivia;
 
 var g_checks = 0;
 var g_failures = 0;
@@ -1238,6 +1239,54 @@ fn test_breakpoints() {
     g_break_hit = BreakHit {};
 }
 
+// Olivia: 画面座標の三角形と線、Z バッファ、点の変換、ステートの往復
+fn test_olivia() {
+    fresh();
+    n3d::reset();
+    var fb: u32[4096] = [0xFF000000; 4096];          // 64 x 64
+    n3d::flush(fb[..], 64, 64);                      // 画面の大きさを覚えさせる (描画矩形は全面)
+    // プリミティブ 2 つ: 手前 (深度 0x8000) の赤い三角形と、奥 (0x4000) の青い四角形
+    let prims: u16[24] = [0x0003, 0xF800, 0x00FF, 0x8000, 10, 50, 10, 0, 10, 10, 50, 0,
+                          0x0004, 0x001F, 0x00FF, 0x4000, 0, 63, 63, 0, 0, 0, 63, 63];
+    for i in 24 { g_mmu.write16(0x6000 + (i as u32) * 2, prims[i]); }
+    g_mmu.write32(0xEB5004, 0x6000);
+    g_mmu.write16(0xEB5008, 2);
+    g_mmu.write16(0xEB503E, 0x07E0);                  // 消去色 (緑)
+    g_mmu.write8(0xEB5000, 0x40);                     // CLEAR
+    g_mmu.write8(0xEB5000, 0x32);                     // DRAW_PRIMS
+    check("olivia: commands report OK", g_mmu.read16(0xEB5002) == 1);
+    check("olivia: the command register reads back as NOP", g_mmu.read8(0xEB5000) == 0);
+    n3d::flush(fb[..], 64, 64);
+    check_eq("olivia: the near triangle wins the depth test", fb[20 * 64 + 20], 0xFFFF0000);
+    check_eq("olivia: the far quad fills elsewhere", fb[60 * 64 + 60], 0xFF0000FF);
+    check("olivia: poly count after the flush", g_mmu.read32(0xEB5044) == 2 && g_mmu.read32(0xEB5048) > 0);
+    // 点の変換: 単位行列、投影中心 (128,128)、焦点 1.0、near 1.0 で (64, 0, 2) は x = 128 + 32
+    g_mmu.write32(0x6100, 64 << 16);
+    g_mmu.write32(0x6104, 0);
+    g_mmu.write32(0x6108, 2 << 16);
+    g_mmu.write32(0xEB5004, 0x6100);
+    g_mmu.write32(0xEB5058, 0x6200);
+    g_mmu.write16(0xEB5008, 1);
+    g_mmu.write8(0xEB5000, 0x20);
+    check("olivia: XFORM_POINTS projects through the view matrix", g_mmu.read16(0x6200) == 160 && g_mmu.read16(0x6202) == 128
+        && g_mmu.read16(0x6204) != 0);
+    g_mmu.write8(0xEB5000, 0x77);
+    check("olivia: an unknown command is a bad argument", g_mmu.read16(0xEB5002) == 4);
+    // 時刻: CLOCK で TIME_US に写す。読み出し専用は書けない
+    n3d::tick(16000000);
+    g_mmu.write8(0xEB5000, 0x43);
+    check("olivia: CLOCK latches the emulated time", g_mmu.read32(0xEB505C) == 16000);
+    g_mmu.write32(0xEB505C, 0);
+    check("olivia: TIME_US is read only", g_mmu.read32(0xEB505C) == 16000);
+    var saved: u8[>..] = [];
+    n3d::save_into(saved);
+    n3d::reset();
+    check("olivia: reset forgets the time", g_mmu.read32(0xEB505C) == 0);
+    check("olivia: a damaged state is refused", !n3d::load_from(saved[..saved.len - 1], false));
+    check("olivia: the state loads back", n3d::load_from(saved[..], true) && g_mmu.read32(0xEB505C) == 16000);
+    n3d::reset();
+}
+
 // Sylvia: CPU のバス経由で作成・転送・描画し、フレーム末の描画とステートの往復を確かめる
 fn test_sylvia() {
     fresh();
@@ -1321,6 +1370,7 @@ fn main() {
     test_ahead_pace();
     test_breakpoints();
     test_sylvia();
+    test_olivia();
     print(g_checks - g_failures, " / ", g_checks, " checks passed");
     if g_failures > 0 { exit(1); }
 }

@@ -141,15 +141,29 @@ hdd=
 | 音声 | YM2151 / ADPCMの合成、Win32 waveOut（Windows）/ SDL2（Linux）出力 |
 | 画面保存 | BMP / PNG出力 |
 | 保存状態 | 同一プロセス内の通常スロット・名前付きsnapshot・rewind |
-| 拡張（arcl_windows_x68k 互換） | Sylvia（ネイティブスプライト、`$EB7000`） |
+| 拡張（arcl_windows_x68k 互換） | Sylvia（ネイティブスプライト、`$EB7000`）、Olivia（ネイティブ3D、`$EB5000`） |
 
 コマンドラインのディスク引数では `.hdf` / `.hds` をHDDとして、それ以外をフロッピーとして扱います。ディスクへのゲスト書き込みはメモリ上で保持し、元のイメージファイルへ書き戻しません。GUI設定が記憶するのは媒体の選択であり、次回起動時はファイルから読み直します。SRAM（`sram.dat`）を終了時に書き戻すのはGUI起動のときだけで、ARCL（`--mcp`）と `--no-window` では書き戻しません。
 
-## Sylvia（ネイティブスプライト）
+## Sylvia と Olivia（ネイティブスプライトとネイティブ3D）
+
+arcl_windows_x68k の拡張機器を2つ同じ番地に載せています。仕様は arcl_windows_x68k の `Sylvia_Sprite_Engine_Spec.md` と `Olivia_Polygon_Engine_Spec.md` です。どちらもフレームの末に画面へ重ね、Olivia の3Dを先（奥）、Sylvia のスプライトをその上に描きます。状態はステートの保存・復元と先読みに含みます。
+
+### Sylvia（ネイティブスプライト）
 
 arcl_windows_x68k の `$EB7000`〜`$EB7FFF` にあるネイティブスプライトと同じものです。ゲームはRAMに置いたRGB565の絵をスロット（256個、1枚は最大512×512）に写し、位置・拡大率（8.8）・回転・反転・α・合成方法（通常・加算・減算・乗算）を付けて描画キューに積みます。キューはフレームの末にZ順で画面の最前面に重ねます。CONTROLの `$40`（PRESENT）を一度使うと、以後は確定したフレームを描き続けます。レジスタの配置と意味は [src/x68k_sylvia.goose](src/x68k_sylvia.goose) の先頭にまとめています。スロットの絵とキューはステートの保存・復元に含みます。
 
 arcl_windows_x68k のC実装と同じ手順を与え、画面を画素単位で比べて一致を確かめています（回転・拡縮・反転・半透明・合成、PRESENT、STATUSの読み出しを含む）。違いは1点だけです。ゲームがCONTROLに書いた `$20`（キューを描く）は、その時点のキューを覚えておき、フレームの末にまとめて描きます。そのため、同じフレームのうちにあとから絵を差し替えたり消したりすると、描かれる絵が変わります。arcl（px68k）は書いた時点で画面に描きますが、それが残るかどうかは走査線の描き直し次第です。
+
+### Olivia（ネイティブ3D、N3D）
+
+`$EB5000`〜`$EB5FFF` のポリゴンエンジンです。ゲームはRAMからモデル（頂点と面）を取り込み、16個の行列（Q16.16）・投影・光・霧を設定して、モデル、描画アイテムの列、画面座標のポリゴンと線を描画キューに積みます。キューはフレームの末に、24bitのZバッファ付きで描きます。点の変換（`$20`）はRAMに結果を書きます。L3の `x68k_n3d` で、最後に描いたフレームのポリゴン数・画素数、描画矩形、投影、光、霧、ビュー行列、読み込んだモデルを見られます。
+
+arcl_windows_x68k のC実装と同じ手順（モデル・行列・投影・光・霧・プリミティブ・描画アイテム・点の変換・PRESENT など）を260場面与え、画面とレジスタ・RAMの結果が一致することを確かめています。違いは次の3点です。
+
+- ゲームがCMDに書いた `$42`（描く）は、Sylvia と同じくフレームの末にまとめて描きます。そのため、POLY_COUNT と PIXEL_COUNT が変わるのもフレームの末です。
+- TIME_US（`$43` で読む時刻）は、フレームごとにそのフレームの実際の長さだけ進めます。arcl は表示モードごとの固定のフレームレートで進めます。
+- 範囲外の行列番号（16以上）で描いたり書き出したりすると、arcl は初期化していない行列を使います。こちらは0の行列を使います。
 
 ## ARCL MCP
 
@@ -182,7 +196,7 @@ stdio対応のMCPクライアントから、次のように起動します。初
 | 入力・画面（L0） | `arcl_key`、`arcl_type`、`arcl_joypad`、`arcl_mouse`、`arcl_clear_input`、`arcl_input_state`、`arcl_input_macro`、`arcl_screenshot` |
 | コンソール（L1） | `arcl_console_read`、`arcl_command`、`arcl_mount` |
 | デバッグ（L2） | `arcl_registers`、`arcl_read_mem`、`arcl_write_mem`、`arcl_step`、`arcl_breakpoint`、`arcl_disasm`、`arcl_run_ahead` |
-| 機器観測（L3） | `arcl_video`、`arcl_irq`、`arcl_dma`、`arcl_vram`、`x68k_opm` |
+| 機器観測（L3） | `arcl_video`、`arcl_irq`、`arcl_dma`、`arcl_vram`、`x68k_opm`、`x68k_n3d` |
 | 保存 | `arcl_save_state`、`arcl_load_state`（`path` を付けるとファイルへ保存・ファイルから復元）、`arcl_snapshot` / `arcl_rewind`（L4） |
 
 ステートファイルは約 16 MB に、挿入中のFD/HDDイメージの大きさを足したサイズになります（40 MB のHDDなら約 56 MB）。メディアの内容も含むので、読み込みにはディスクイメージが要りません。書いたのと同じビルドでだけ読めます。壊れたファイルや別の版のファイルは理由を返して拒否し、機械の状態は変えません。
@@ -381,7 +395,7 @@ goose build src/test_core.goose -o ./test_core
 | [src/x68k_state.goose](src/x68k_state.goose) | 通常保存・snapshot・rewindの共通保存（RAM・ディスクイメージの写しを含む） |
 | [src/x68k_session.goose](src/x68k_session.goose) / [src/x68k_input.goose](src/x68k_input.goose) | フロントエンド共通の実行制御と入力 |
 | [src/x68k_break.goose](src/x68k_break.goose) | ブレークポイントとウォッチポイントの表 |
-| [src/x68k_sylvia.goose](src/x68k_sylvia.goose) | Sylvia（ネイティブスプライト、`$EB7000`） |
+| [src/x68k_sylvia.goose](src/x68k_sylvia.goose) / [src/x68k_olivia.goose](src/x68k_olivia.goose) | Sylvia（ネイティブスプライト、`$EB7000`） / Olivia（ネイティブ3D、`$EB5000`） |
 | [src/mcp_server.goose](src/mcp_server.goose) / [src/mcp_args.goose](src/mcp_args.goose) | JSON-RPCの解析・公開ツール・応答 / 引数の取り出し |
 | [src/x68k_config.goose](src/x68k_config.goose) | GUI用INI。機械の保存状態とは独立 |
 | [src/x68k_ahead.goose](src/x68k_ahead.goose) | 先読み（別スレッドの写し / ウィンドウに見せる先の画面） |
@@ -392,14 +406,14 @@ goose build src/test_core.goose -o ./test_core
 
 **この公開用構成には `test_*.goose`、対応するテスト用 `.build`、`tools/architecture/`、開発用 `ARCHITECTURE_*.md` は含まれていません。** 記載した検証は元の開発ツリーで実施した結果で、このフォルダだけで同じ自動テストを再実行できるという意味ではありません。
 
-BIOSもディスクイメージも使わないコアの単体テストとして [src/test_core.goose](src/test_core.goose) を同梱しています。CPUのフラグ計算と命令実行、例外、キー入力の対応表、FDCのコマンド表、DMACのレジスタ、RTCの暦計算、逆アセンブラの出力、GUI設定の解析と書き出し、先読みの間のディスク書き込みの取り消し、ブレークポイント、Sylviaの描画とステートの往復を確認します。
+BIOSもディスクイメージも使わないコアの単体テストとして [src/test_core.goose](src/test_core.goose) を同梱しています。CPUのフラグ計算と命令実行、例外、キー入力の対応表、FDCのコマンド表、DMACのレジスタ、RTCの暦計算、逆アセンブラの出力、GUI設定の解析と書き出し、先読みの間のディスク書き込みの取り消し、ブレークポイント、Sylvia・Oliviaの描画とステートの往復を確認します。
 
 ```powershell
 goose build .\src\test_core.goose -o .\test_core.exe
 .\test_core.exe
 ```
 
-すべて通ると `496 / 496 checks passed` と表示し、失敗があれば内容を出して終了コード1で終わります。`--debug` を付けてビルドすると、桁あふれと範囲の検査も有効になります。
+すべて通ると `508 / 508 checks passed` と表示し、失敗があれば内容を出して終了コード1で終わります。`--debug` を付けてビルドすると、桁あふれと範囲の検査も有効になります。
 
 ## 困ったとき・既知の制限
 
