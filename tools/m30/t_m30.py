@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+"""t_m30.py N [SEED] [OPMASK OPMATCH]: N 個の 1 命令試験を Musashi (oracle) と Goose (harness) に流して比べる。"""
+import random, subprocess, sys, os
+N = int(sys.argv[1]); SEED = int(sys.argv[2]) if len(sys.argv) > 2 else 1
+FILT = (int(sys.argv[3], 16), int(sys.argv[4], 16)) if len(sys.argv) > 4 else None
+ORACLE = os.environ.get('ORACLE', 'tools/m30/oracle/out/m30')
+GOOSE = os.environ.get('G30', 'tools/m30/out/t30')
+names = [l.split()[1] for l in open(os.environ.get('OPMAP', os.path.join(os.path.dirname(ORACLE), 'opmap.txt')))]
+EXCLUDE = set()
+ops = [i for i in range(65536) if names[i] not in EXCLUDE and (FILT is None or (i & FILT[0]) == FILT[1])]
+r = random.Random(SEED)
+def rv():
+    k = r.random()
+    if k < 0.15: return r.choice([0, 1, 0xFFFFFFFF, 0x80000000, 0x7FFFFFFF, 0xFFFF, 0x8000, 0x7FFF, 0xFF, 0x80])
+    if k < 0.35: return r.randrange(0, 64)
+    if k < 0.45: return (-r.randrange(1, 64)) & 0xFFFFFFFF
+    return r.getrandbits(32)
+def ext():
+    k = r.random()
+    if k < 0.3: return r.randrange(0, 0x100)
+    if k < 0.4: return (r.getrandbits(16) & 0xF000) | r.choice([0x0100, 0x0110, 0x0120, 0x0130, 0x0121, 0x0132, 0x0163, 0x01F7]) | r.getrandbits(3)
+    return r.getrandbits(16)
+def mmu_state():
+    en = r.random() < float(os.environ.get('MMU', '0.2'))
+    ps = r.randrange(8, 16); is_ = r.randrange(0, 8)
+    left = 32 - ps - is_
+    parts = []
+    while left > 0 and len(parts) < 4:
+        b = r.randrange(1, min(15, left) + 1) if len(parts) < 3 else left
+        if b > 15: break
+        parts.append(b); left -= b
+    parts += [0] * (4 - len(parts))
+    tc = (0x80000000 if en else r.getrandbits(1) << 31) | (r.getrandbits(1) << 25) | (ps << 20) | (is_ << 16) | (parts[0] << 12) | (parts[1] << 8) | (parts[2] << 4) | parts[3]
+    if not en and r.random() < 0.2: tc = r.getrandbits(32) & 0x7FFFFFFF
+    def lim(): return (r.getrandbits(32) & ~3) | r.choice([0, 1, 2, 3, 2, 3])
+    def tt(): return r.getrandbits(32) & ~(0 if r.random() < 0.3 else 0x8000)
+    return [tc, lim(), r.getrandbits(32), lim(), r.getrandbits(32), tt(), tt(), r.getrandbits(16), 1 if en else 0]
+tests = []
+for i in range(N):
+    op = r.choice(ops)
+    st = [r.getrandbits(32)] + [rv() for _ in range(8)] + [r.getrandbits(32) & ~1 if r.random() < 0.7 else r.getrandbits(32) for _ in range(7)]
+    st += [r.getrandbits(32) & ~1 for _ in range(3)]
+    sr = r.getrandbits(16) & 0xF71F
+    if r.random() < 0.5: sr |= 0x2000
+    sr &= 0x3FFF  # トレースはどちらも扱わない
+    pc = r.getrandbits(32) & ~1
+    if r.random() < float(os.environ.get('ODD', '0.01')): pc |= 1
+    st += [sr, pc, r.getrandbits(32) & ~3, r.getrandbits(3), r.getrandbits(3), r.getrandbits(32), r.getrandbits(32)]
+    code = [op] + [ext() for _ in range(9)]
+    if os.environ.get('MODE') == 'rte':
+        # スタックをコードの直後に置き、フォーマットを選んだ RTE のフレームを読ませる
+        code = [0x4E73] + [r.getrandbits(16) for _ in range(60)]
+        fmt = r.choice([0, 0, 1, 2, 10, 11, r.getrandbits(4)])
+        code[1] = r.getrandbits(16) & 0xF71F
+        code[4] = (fmt << 12) | (r.getrandbits(12) & 0xFFC)
+        if fmt == 1:
+            code[1] |= 0x2000
+            code[5] = r.getrandbits(16) & 0xF71F | 0x2000
+            code[8] = (r.choice([0, 2]) << 12)
+        st[-7] = st[-7] | 0x2000
+        st[-6] = pc
+        for k in (16, 17, 18): st[k] = pc + 2
+
+    irq = r.randrange(1, 8) if r.random() < float(os.environ.get('IRQ', '0')) else 0
+    vec = r.choice([0, 0, r.randrange(0, 256)])
+    mmu = mmu_state()
+    tests.append(' '.join('%x' % v for v in st) + ' %x %x ' % (irq, vec) + ' '.join('%x' % x for x in mmu) + ' %x ' % len(code) + ' '.join('%x' % w for w in code))
+inp = '\n'.join(tests) + '\n'
+a = subprocess.run([ORACLE], input=inp, capture_output=True, text=True).stdout.split('\n')
+b = subprocess.run([GOOSE], input=inp, capture_output=True, text=True).stdout.split('\n')
+FIELDS = ['d0','d1','d2','d3','d4','d5','d6','d7','a0','a1','a2','a3','a4','a5','a6','a7','usp','isp','msp','sr','pc','vbr','sfc','dfc','cacr','caar','cyc','nw','tc','crpl','crpa','srpl','srpa','tt0','tt1','mmusr','pmmu']
+bad = {}
+for i, t in enumerate(tests):
+    if a[i] == b[i]: continue
+    op = int(t.split()[38], 16)
+    n = names[op]
+    fa, fb = a[i].split(), b[i].split()
+    diff = [FIELDS[k] if k < len(FIELDS) else 'mem' for k in range(max(len(fa), len(fb))) if k >= len(fa) or k >= len(fb) or fa[k] != fb[k]]
+    bad.setdefault(n, []).append((t, a[i], b[i], diff))
+print('tests', N, 'mismatch', sum(len(v) for v in bad.values()), 'handlers', len(bad))
+for n, lst in sorted(bad.items(), key=lambda kv: -len(kv[1]))[:int(os.environ.get('SHOW', '25'))]:
+    t, x, y, d = lst[0]
+    print('%-22s %4d  diff=%s' % (n, len(lst), ','.join(sorted(set(d), key=d.index))[:60]))
+    if os.environ.get('V'):
+        print('   in :', t); print('   mus:', x); print('   goo:', y)

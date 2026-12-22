@@ -1,0 +1,304 @@
+// MC68030 の PMMU (PMOVE と番地の変換)。arcl_windows_x68k の Musashi (m68kmmu.h、030 の表引きを使わない形) と同じ範囲:
+//   - PMOVE で TC、SRP、CRP、TT0、TT1、MMUSR を読み書きする。PFLUSH、PLOAD、PTEST、PVALID は何もしない。
+//   - TC の E が立っている間、データの読み書きの番地を表 (最大 3 段、ATC なし) で変換する。
+//   - 不正な記述子に当たると例外にせず、PMMU を止めて番地をそのまま使う。
+//   - PMOVE の実効アドレスは Musashi の FPU の補助関数と同じ範囲だけ受け付け、ほかは F ライン例外。
+
+import .m30_bus;
+import .m30_cpu;
+namespace m30;
+
+struct Pmmu30 {
+    enabled: bool = false,
+    tc: u32 = 0,
+    srp_limit: u32 = 0,
+    srp_aptr: u32 = 0,
+    crp_limit: u32 = 0,
+    crp_aptr: u32 = 0,
+    tt0: u32 = 0,
+    tt1: u32 = 0,
+    mmusr: u32 = 0,
+}
+
+var g_pm: Pmmu30 = Pmmu30 {};
+
+// リセット: PMMU を止め、TC と TT0 / TT1 の有効ビットを落とす (ほかのレジスタは残す)。
+fn pmmu_reset() {
+    g_pm.enabled = false;
+    g_pm.tc &= 0x7FFFFFFF;
+    g_pm.tt0 &= ~0x8000;
+    g_pm.tt1 &= ~0x8000;
+}
+
+fn tt_match(tt: u32, addr: u32, fc: u32, read: bool) -> bool {
+    let addr_mask = ~(((tt & 0x00FF0000) << 8) | 0x00FFFFFF);
+    let fc_mask = ~(tt & 7) & 7;
+    if (tt & 0x8000) == 0 || ((addr ^ tt) & addr_mask) != 0 || ((fc ^ (tt >> 4)) & fc_mask) != 0 { return false; }
+    return (tt & 0x100) != 0 || (read == ((tt & 0x200) != 0));
+}
+
+fn tindex(addr: u32, consumed: u32, bits: u32) -> u32 {
+    if bits == 0 || consumed + bits > 32 { return 0; }
+    return (addr >> (32 - consumed - bits)) & (((1 as! u32) << bits) - 1);
+}
+
+fn keep_low(addr: u32, shift: u32) -> u32 { return if shift >= 32 { 0 } else { (addr << shift) >> shift }; }
+
+// 論理番地を物理番地に変える。表を読むのは物理番地で、変換しない。
+fn translate(m: M68kMMU&, addr: u32, fc: u32, read: bool) -> u32 {
+    let p .= g_pm;
+    if fc == 7 || tt_match(p.tt0, addr, fc, read) || tt_match(p.tt1, addr, fc, read) { return addr; }
+    var root_aptr = p.crp_aptr;
+    var root_limit = p.crp_limit;
+    if (p.tc & 0x02000000) != 0 && (fc & 4) != 0 { root_aptr = p.srp_aptr; root_limit = p.srp_limit; }
+    let is = (p.tc >> 16) & 15;
+    let abits = (p.tc >> 12) & 15;
+    let bbits = (p.tc >> 8) & 15;
+    let cbits = (p.tc >> 4) & 15;
+    var entry: u32 = 0;
+    var mode: u32 = 0;
+    var tofs = tindex(addr, is, abits);
+    match root_limit & 3 {
+        2 => { entry = bus_r32(m, tofs * 4 + (root_aptr & 0xFFFFFFFC)); mode = entry & 3; },
+        3 => {
+            let e2 = bus_r32(m, tofs * 8 + (root_aptr & 0xFFFFFFFC));
+            entry = bus_r32(m, tofs * 8 + (root_aptr & 0xFFFFFFFC) + 4);
+            mode = e2 & 3;
+        },
+        _ => { p.enabled = false; return addr; },
+    }
+    // 2 段目、3 段目
+    var consumed = is + abits;
+    let level_bits: u32[2] = [bbits, cbits];
+    for lv in 2 {
+        tofs = tindex(addr, consumed, level_bits[lv]);
+        let tptr = entry & 0xFFFFFFF0;
+        match mode {
+            1 => { return keep_low(addr, consumed) + (entry & 0xFFFFFF00); },
+            2 => { entry = bus_r32(m, tofs * 4 + tptr); mode = entry & 3; },
+            3 => {
+                let e2 = bus_r32(m, tofs * 8 + tptr);
+                entry = bus_r32(m, tofs * 8 + tptr + 4);
+                mode = e2 & 3;
+            },
+            _ => { p.enabled = false; return addr; },
+        }
+        consumed += level_bits[lv];
+    }
+    if mode == 1 { return keep_low(addr, consumed) + (entry & 0xFFFFFF00); }
+    p.enabled = false;
+    return addr;
+}
+
+fn tc_valid(tc: u32) -> bool {
+    let ps = (tc >> 20) & 15;
+    var total = ps + ((tc >> 16) & 15);
+    if ps < 8 { return false; }
+    for k in 4 {
+        let bits = (tc >> ((12 - 4 * k) as! u32)) & 15;
+        if bits == 0 { break; }
+        total += bits;
+    }
+    return total == 32;
+}
+
+// Musashi の FPU の補助関数で扱えない実効アドレス: F ライン例外で命令を打ち切る。
+// (Musashi は命令の残りを飛ばすので、命令の表のサイクルも足さない。)
+// g_ea_fatal は試験用の印 (Musashi はこのあと同じ呼び出しの中でもう 1 命令進める)。
+var g_ea_fatal = false;
+
+fn ea_fatal(c: Cpu30&, m: M68kMMU&) {
+    line1111(c, m);
+    c.cyc -= op_cycles(c.ir);
+    g_ea_fatal = true;
+}
+
+// 戻り値の 2 つ目が false なら打ち切った。
+fn read_ea_32(c: Cpu30&, m: M68kMMU&, ea: i32) -> u32, bool {
+    let mode = (ea >> 3) & 7;
+    let reg = ea & 7;
+    match mode {
+        0 => { return c.d[reg], true; },
+        2 => { return rd32(c, m, c.a[reg]), true; },
+        3, 5, 6 => { return rd32(c, m, ea_addr(c, m, mode, reg, 4)), true; },
+        7 => {
+            if reg == 0 { let a = fetch16(c, m); return rd32(c, m, a), true; }
+            if reg == 1 { let a = fetch32(c, m); return rd32(c, m, a), true; }
+            if reg == 2 { return rd32(c, m, ea_addr(c, m, 7, 2, 4)), true; }
+            if reg == 4 { return fetch32(c, m), true; }
+        },
+        _ => {},
+    }
+    ea_fatal(c, m);
+    return 0, false;
+}
+
+fn write_ea_32(c: Cpu30&, m: M68kMMU&, ea: i32, v: u32) -> bool {
+    let mode = (ea >> 3) & 7;
+    let reg = ea & 7;
+    match mode {
+        0 => { c.d[reg] = v; return true; },
+        1 => { c.a[reg] = v; return true; },
+        2 => { wr32(c, m, c.a[reg], v); return true; },
+        3, 4, 5, 6 => { let a = ea_addr(c, m, mode, reg, 4); wr32(c, m, a, v); return true; },
+        7 => {
+            if reg == 1 { let a = fetch32(c, m); wr32(c, m, a, v); return true; }
+            if reg == 2 { let a = ea_addr(c, m, 7, 2, 4); wr32(c, m, a, v); return true; }
+        },
+        _ => {},
+    }
+    ea_fatal(c, m);
+    return false;
+}
+
+fn read_ea_16(c: Cpu30&, m: M68kMMU&, ea: i32) -> u32, bool {
+    let mode = (ea >> 3) & 7;
+    let reg = ea & 7;
+    match mode {
+        0 => { return c.d[reg] & 0xFFFF, true; },
+        2 => { return rd16(c, m, c.a[reg]), true; },
+        5, 6 => { return rd16(c, m, ea_addr(c, m, mode, reg, 2)), true; },
+        7 => {
+            if reg == 0 { let a = fetch16(c, m); return rd16(c, m, a), true; }
+            if reg == 1 { let a = fetch32(c, m); return rd16(c, m, a), true; }
+            if reg == 4 { return fetch16(c, m), true; }
+        },
+        _ => {},
+    }
+    ea_fatal(c, m);
+    return 0, false;
+}
+
+fn write_ea_16(c: Cpu30&, m: M68kMMU&, ea: i32, v: u32) -> bool {
+    let mode = (ea >> 3) & 7;
+    let reg = ea & 7;
+    match mode {
+        0 => { c.d[reg] = v & 0xFFFF; return true; },
+        2 => { wr16(c, m, c.a[reg], v); return true; },
+        3, 4, 5, 6 => { let a = ea_addr(c, m, mode, reg, 2); wr16(c, m, a, v); return true; },
+        7 => {
+            if reg == 1 { let a = fetch32(c, m); wr16(c, m, a, v); return true; }
+            if reg == 2 { let a = ea_addr(c, m, 7, 2, 2); wr16(c, m, a, v); return true; }
+        },
+        _ => {},
+    }
+    ea_fatal(c, m);
+    return false;
+}
+
+// 64 ビット (SRP、CRP)。上位が限界、下位が表の番地。
+fn read_ea_64(c: Cpu30&, m: M68kMMU&, ea: i32) -> u32, u32, bool {
+    let mode = (ea >> 3) & 7;
+    let reg = ea & 7;
+    var a: u32 = 0;
+    if mode == 7 && (reg == 0 || reg == 1) {
+        a = if reg == 1 { fetch32(c, m) } else { sext(fetch16(c, m), 2) };
+    } else if mode == 2 {
+        a = c.a[reg];
+    } else if mode == 3 {
+        a = c.a[reg];
+        c.a[reg] += 8;
+    } else if mode == 5 {
+        a = ea_addr(c, m, 5, reg, 4);
+    } else if mode == 7 && reg == 4 {
+        let hi = fetch32(c, m);
+        let lo = fetch32(c, m);
+        return hi, lo, true;
+    } else if mode == 7 && reg == 2 {
+        a = ea_addr(c, m, 7, 2, 4);
+    } else {
+        ea_fatal(c, m);
+        return 0, 0, false;
+    }
+    let hi = rd32(c, m, a);
+    let lo = rd32(c, m, a + 4);
+    return hi, lo, true;
+}
+
+fn write_ea_64(c: Cpu30&, m: M68kMMU&, ea: i32, hi: u32, lo: u32) -> bool {
+    let mode = (ea >> 3) & 7;
+    let reg = ea & 7;
+    var a: u32 = 0;
+    if mode == 7 && (reg == 0 || reg == 1) {
+        a = if reg == 1 { fetch32(c, m) } else { sext(fetch16(c, m), 2) };
+    } else if mode == 2 {
+        a = c.a[reg];
+    } else if mode == 4 {
+        c.a[reg] -= 8;
+        a = c.a[reg];
+    } else if mode == 5 {
+        a = ea_addr(c, m, 5, reg, 4);
+    } else {
+        ea_fatal(c, m);
+        return false;
+    }
+    wr32(c, m, a, hi);
+    wr32(c, m, a + 4, lo);
+    return true;
+}
+
+// F000-F1FF (コプロセッサ ID 0)。
+fn pmmu_op(c: Cpu30&, m: M68kMMU&, op: i32) {
+    if !is_super(c) { privilege(c, m); return; }
+    if (op & 0xFFC0) == 0xF0C0 || (op & 0xFFC0) == 0xF080 { return; }
+    if ((op >> 9) & 7) != 0 { return; }
+    let modes = fetch16(c, m);
+    let ea = op & 0x3F;
+    if (modes & 0xFDE0) == 0x2000 { return; }          // PLOAD
+    if (modes & 0xE200) == 0x2000 { return; }          // PFLUSH
+    if modes == 0xA000 || modes == 0x2800 || (modes & 0xFFF8) == 0x2C00 { return; }   // PFLUSHR, PVALID
+    if (modes & 0xE000) == 0x8000 { return; }          // PTEST
+    let kind = (modes >> 13) & 7;
+    let p .= g_pm;
+    if kind == 0 {
+        // TT0 / TT1
+        let which = (modes >> 10) & 7;
+        if which != 2 && which != 3 { return; }
+        if (modes & 0x200) != 0 {
+            write_ea_32(c, m, ea, if which == 2 { p.tt0 } else { p.tt1 });
+        } else {
+            let v, ok = read_ea_32(c, m, ea);
+            if !ok { return; }
+            if which == 2 { p.tt0 = v; } else { p.tt1 = v; }
+        }
+        return;
+    }
+    if kind == 2 {
+        let reg = (modes >> 10) & 7;
+        if (modes & 0x200) != 0 {
+            if reg == 0 { write_ea_32(c, m, ea, p.tc); }
+            else if reg == 2 { write_ea_64(c, m, ea, p.srp_limit, p.srp_aptr); }
+            else if reg == 3 { write_ea_64(c, m, ea, p.crp_limit, p.crp_aptr); }
+            return;
+        }
+        if reg == 0 {
+            let v, ok = read_ea_32(c, m, ea);
+            if !ok { return; }
+            p.tc = v;
+            if (v & 0x80000000) != 0 {
+                if !tc_valid(v) {
+                    p.tc = v & 0x7FFFFFFF;
+                    p.enabled = false;
+                    exception_trap(c, m, 56);
+                    return;
+                }
+                p.enabled = true;
+            } else {
+                p.enabled = false;
+            }
+        } else if reg == 2 || reg == 3 {
+            let hi, lo, ok = read_ea_64(c, m, ea);
+            if !ok { return; }
+            if reg == 2 { p.srp_limit = hi; p.srp_aptr = lo; } else { p.crp_limit = hi; p.crp_aptr = lo; }
+            if (hi & 3) == 0 { exception_trap(c, m, 56); }
+        }
+        return;
+    }
+    if kind == 3 {
+        if (modes & 0x200) != 0 { write_ea_16(c, m, ea, p.mmusr); }
+        else {
+            let v, ok = read_ea_16(c, m, ea);
+            if ok { p.mmusr = v; }
+        }
+    }
+}
