@@ -193,6 +193,20 @@ The arguments and the response are the same as in `arcl_windows_x68k`.
 
 The response has `source_width` / `source_height` (the source screen), `x` `y` `w` `h` `scale`, `width` / `height` (the output size), `path` and `image_png_base64`. Without `path`, no file is written. The `screenshot` step of `arcl_input_macro` takes the same arguments, and its result goes in that step's `result`.
 
+### `arcl_run` and `arcl_breakpoint`
+
+Besides `frames` (default 1), `arcl_run` takes `until_break` (L2) and `text_match` (L1), as in `arcl_windows_x68k`. With `until_break: true` it stops when a breakpoint fires, and with `text_match` when that text appears on the console; `stop_reason` is then `breakpoint` (with what fired in `breakpoint`) or `text_match` (with the line in `matched_line`). Without `until_break`, breakpoints don't stop anything (`arcl_resume` and the GUI don't stop either).
+
+`arcl_breakpoint` holds up to 8 breakpoints and watchpoints.
+
+| `action` | Meaning |
+|---|---|
+| `add` | `type` (`exec` / `read` / `write` / `access`), `address`, `length` (default 1). Returns an `id` |
+| `remove` | `bp_id` set to the id that `add` returned |
+| `clear` / `list` | Remove all / list them |
+
+`exec` stops before the instruction at an address in the range runs; `read` / `write` / `access` stop after the instruction during which the CPU or DMA touched the range (instruction fetches don't count). `arcl_windows_x68k` can only stop between frames; this version stops at the instruction, and when it stops mid-frame, the next `arcl_run` carries on from there. Without `action`, it adds an `exec` at `address` (default: the PC), this version's original form. Copies made by `arcl_run_ahead` stop at breakpoints even without `until_break`. Saving and restoring state leaves the table alone.
+
 ### `arcl_mouse`, `arcl_input_state`, `arcl_audio_record`
 
 - `arcl_mouse` takes the `arcl_windows_x68k` form (`action` `move` with `dx` `dy`, or `press` / `release` with `button` `left` or `right`). Without `action` it takes this version's original form (`dx` `dy`, and `left` / `right` set to 0 or 1). The `mouse` step of `arcl_input_macro` is the same.
@@ -257,7 +271,7 @@ In the response, `address` / `opcode` / `text` / `length` describe the first ins
 
 Check the exact set of exposed tools and their arguments via `tools/list` on the connection. Regular save states use 10 slots numbered 0–9, named snapshots allow up to 32 entries, and rewind holds 8 entries. These are all in-memory saves and do not support resuming from a file after the process has exited.
 
-A successful restore pauses execution and invalidates stale host input, pending audio playback, and any derived screen output. The saved MFP queue and joypad values are restored as part of the machine state. If you need a fresh screen, execute the next frame. Full mid-frame resumption from something like a PC breakpoint is not guaranteed.
+A successful restore pauses execution and invalidates stale host input, pending audio playback, and any derived screen output. The saved MFP queue and joypad values are restored as part of the machine state. If you need a fresh screen, execute the next frame. States resume at a frame boundary, so a state saved while stopped mid-frame at a breakpoint restarts that frame from its start when restored.
 
 ## Command line
 
@@ -356,6 +370,7 @@ goose build src/test_core.goose -o ./test_core
 | [src/x68k_emu.goose](src/x68k_emu.goose) | Frame progression and shared reset logic |
 | [src/x68k_state.goose](src/x68k_state.goose) | Shared save logic for regular saves, snapshots, and rewind, including the copies of RAM and the disk images |
 | [src/x68k_session.goose](src/x68k_session.goose) / [src/x68k_input.goose](src/x68k_input.goose) | Shared execution control and input handling across frontends |
+| [src/x68k_break.goose](src/x68k_break.goose) | The breakpoint and watchpoint table |
 | [src/mcp_server.goose](src/mcp_server.goose) / [src/mcp_args.goose](src/mcp_args.goose) | JSON-RPC parsing, exposed tools, responses / reading tool arguments |
 | [src/x68k_config.goose](src/x68k_config.goose) | GUI INI handling. Independent of machine save states |
 | [src/x68k_ahead.goose](src/x68k_ahead.goose) | Running ahead (copies on worker threads / the screen shown ahead in the window) |

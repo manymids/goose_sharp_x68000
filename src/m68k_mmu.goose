@@ -11,6 +11,7 @@ import .x68k_rtc;
 import .x68k_adpcm;
 import .x68k_scc;
 import .x68k_opm;
+import .x68k_break;
 namespace mmu;
 
 let ::ADDR_MASK = 0x00FFFFFF; // 68000 のアドレスバスは 24 bit
@@ -563,7 +564,13 @@ fn io_read8(mmu: M68kMMU&, a: u32) -> u8 {
 }
 
 // 8 bit 読み出し。RAM、GVRAM、TVRAM の順に見て、残りは mmu::io_read8 へ。
-fn read8(mmu: M68kMMU&, addr: u32) -> u8 {
+inline fn read8(mmu: M68kMMU&, addr: u32) -> u8 {
+    let v = mmu.read8_bus(addr);
+    if g_break_watch_on { brk::note(addr & ADDR_MASK, 1, v, false, mmu.inst_pc); }
+    return v;
+}
+
+fn read8_bus(mmu: M68kMMU&, addr: u32) -> u8 {
     let a = addr & ADDR_MASK;
     if mmu.cpu_access {
         if (mmu.failed() || mmu.user_mode || a >= 0xE86000) && mmu.check8(a, false) { return 0xFF; }
@@ -837,7 +844,12 @@ fn io_write8(mmu: M68kMMU&, a: u32, val: u8) {
 }
 
 // 8 bit 書き込み。RAM、GVRAM、TVRAM の順に見て、残りは mmu::io_write8 へ。
-fn write8(mmu: M68kMMU&, addr: u32, val: u8) {
+inline fn write8(mmu: M68kMMU&, addr: u32, val: u8) {
+    if g_break_watch_on { brk::note(addr & ADDR_MASK, 1, val, true, mmu.inst_pc); }
+    mmu.write8_bus(addr, val);
+}
+
+fn write8_bus(mmu: M68kMMU&, addr: u32, val: u8) {
     let a = addr & ADDR_MASK;
     if mmu.cpu_access {
         if (mmu.failed() || mmu.user_mode || a >= 0xE86000) && mmu.check8(a, true) { return; }
@@ -880,7 +892,13 @@ fn ram32(addr: u32) -> bool {
 }
 
 // 16 ビット、ビッグエンディアンの読み出し
-fn read16(mmu: M68kMMU&, addr: u32) -> u16 {
+inline fn read16(mmu: M68kMMU&, addr: u32) -> u16 {
+    let v = mmu.read16_bus(addr);
+    if g_break_watch_on { brk::note(addr & ADDR_MASK, 2, v, false, mmu.inst_pc); }
+    return v;
+}
+
+fn read16_bus(mmu: M68kMMU&, addr: u32) -> u16 {
     let a = addr & ADDR_MASK;
     if mmu.cpu_access && (mmu.failed() || (a & 1) != 0 || mmu.user_mode) && mmu.check_wide(a, false) { return 0xFFFF; }
     if !(mmu.reset_overlay && a < 8) && ram16(addr) {
@@ -901,7 +919,12 @@ fn read16(mmu: M68kMMU&, addr: u32) -> u16 {
 }
 
 // 16 ビット、ビッグエンディアンの書き込み
-fn write16(mmu: M68kMMU&, addr: u32, val: u16) {
+inline fn write16(mmu: M68kMMU&, addr: u32, val: u16) {
+    if g_break_watch_on { brk::note(addr & ADDR_MASK, 2, val, true, mmu.inst_pc); }
+    mmu.write16_bus(addr, val);
+}
+
+fn write16_bus(mmu: M68kMMU&, addr: u32, val: u16) {
     let a = addr & ADDR_MASK;
     if mmu.cpu_access && (mmu.failed() || (a & 1) != 0 || mmu.user_mode) && mmu.check_wide(a, true) { return; }
     if ram16(addr) {
@@ -921,7 +944,13 @@ fn write16(mmu: M68kMMU&, addr: u32, val: u16) {
 }
 
 // 32 ビット、ビッグエンディアンの読み出し
-fn read32(mmu: M68kMMU&, addr: u32) -> u32 {
+inline fn read32(mmu: M68kMMU&, addr: u32) -> u32 {
+    let v = mmu.read32_bus(addr);
+    if g_break_watch_on { brk::note(addr & ADDR_MASK, 4, v, false, mmu.inst_pc); }
+    return v;
+}
+
+fn read32_bus(mmu: M68kMMU&, addr: u32) -> u32 {
     let a = addr & ADDR_MASK;
     if mmu.cpu_access && (mmu.failed() || (a & 1) != 0 || mmu.user_mode) && mmu.check_wide(a, false) { return 0xFFFFFFFF; }
     if !(mmu.reset_overlay && a < 8) && ram32(addr) {
@@ -934,7 +963,12 @@ fn read32(mmu: M68kMMU&, addr: u32) -> u32 {
 }
 
 // 32 ビット、ビッグエンディアンの書き込み
-fn write32(mmu: M68kMMU&, addr: u32, val: u32) {
+inline fn write32(mmu: M68kMMU&, addr: u32, val: u32) {
+    if g_break_watch_on { brk::note(addr & ADDR_MASK, 4, val, true, mmu.inst_pc); }
+    mmu.write32_bus(addr, val);
+}
+
+fn write32_bus(mmu: M68kMMU&, addr: u32, val: u32) {
     let a = addr & ADDR_MASK;
     if mmu.cpu_access && (mmu.failed() || (a & 1) != 0 || mmu.user_mode) && mmu.check_wide(a, true) { return; }
     if ram32(addr) {

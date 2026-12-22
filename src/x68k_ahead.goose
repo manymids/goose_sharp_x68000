@@ -13,6 +13,7 @@ import .m68k_cpu;
 import .x68k_ram;
 import .x68k_rom;
 import .x68k_disk;
+import .x68k_break;
 namespace ahead;
 
 let ::AHEAD_MAX_VARIANTS = 8;
@@ -51,6 +52,8 @@ thread_fn worker(start: X68kEmulator, job: Job, variant: i64) {
     if job.buttons != 0 { input::joy(emu, 0, job.buttons, true); }
     var peak: i32 = 0;
     emu.hit_break = false;
+    emu.break_stop = true;   // 写しはブレークポイントで止める
+    g_break_hit = BreakHit {};
     for _ in job.frames {
         emu.run_frame();
         for k in emu.audio_samples * 2 { peak = max(peak, abs(emu.audio[k] as i32)); }

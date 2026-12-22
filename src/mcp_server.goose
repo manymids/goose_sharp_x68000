@@ -18,6 +18,7 @@ import .x68k_mfp;
 import .x68k_state;
 import .x68k_input;
 import .x68k_session;
+import .x68k_break;
 namespace mcp;
 
 var ::g_console_cols: i32 = 0;
@@ -390,6 +391,20 @@ fn command_line(emu: X68kEmulator&, out: u8[>..]&) {
     }
 }
 
+// 見えているコンソールに needle があれば、それを含む行を out に入れて true。
+fn console_find(emu: X68kEmulator&, needle: const u8[:], out: u8[>..]&) -> bool {
+    var text: u8[>..] = [];
+    console_decode(emu, text);
+    let at = find(text[..], needle);
+    if at < 0 { return false; }
+    var start = at;
+    while start > 0 && text[start - 1] != 10 { start -= 1; }
+    var end = at;
+    while end < text.len && text[end] != 10 { end += 1; }
+    out.append(text[start..end]);
+    return true;
+}
+
 fn control_call(emu: X68kEmulator&, tool_name: const u8[:], args: const u8[:], id_buf: const u8[:]) -> bool {
     if tool_name == "arcl_run" {
         let frames = extract_json_int(args, "frames", 1);
@@ -397,12 +412,46 @@ fn control_call(emu: X68kEmulator&, tool_name: const u8[:], args: const u8[:], i
             write_text(id_buf, "frames must be between 1 and 36000", true);
             return true;
         }
-        let used = session::run(emu, frames);
-        let reason = if emu.hit_break { "breakpoint" } else { "frames" };
+        let until_break = extract_json_bool(args, "until_break", false);
+        if until_break && !layer_allows("arcl_breakpoint") {
+            write_text(id_buf, "until_break needs the L2 layer (--mcp-layers)", true);
+            return true;
+        }
+        var needle: u8[>..] = [];
+        let have_match = extract_json_str(args, "text_match", needle) && needle.len > 0;
+        if have_match && !layer_allows("arcl_console_read") {
+            write_text(id_buf, "text_match needs the L1 layer (--mcp-layers)", true);
+            return true;
+        }
+        var used: i32 = 0;
+        var matched: u8[>..] = [];
+        var reason = "frames";
+        if have_match {
+            // 1 フレームごとにコンソールを読み、文字列が出たところで止める
+            g_break_hit = BreakHit {};
+            while used < frames {
+                used += session::run(emu, 1, until_break);
+                if emu.hit_break { reason = "breakpoint"; break; }
+                if console_find(emu, needle[..], matched) { reason = "text_match"; break; }
+            }
+        } else {
+            used = session::run(emu, frames, until_break);
+            if emu.hit_break { reason = "breakpoint"; }
+        }
         var obj: u8[>..] = [];
-        obj.append("{\"stop_reason\":\"");
-        obj.append(reason);
-        obj.append("\"");
+        format(obj, "{\"stop_reason\":\"", reason, "\"");
+        if reason == "text_match" {
+            obj.append(",\"matched_line\":");
+            json_append_quoted(obj, matched);
+        } else if reason == "breakpoint" {
+            let h = g_break_hit;
+            var pc_s: u8[>..] = []; hex_u32(h.pc, pc_s);
+            var ad_s: u8[>..] = []; hex_u32(h.address, ad_s);
+            format(obj, ",\"breakpoint\":{\"id\":", h.id, ",\"type\":\"", brk::kind_name(h.kind), "\",\"pc\":\"", pc_s,
+                "\",\"address\":\"", ad_s, "\",\"value\":\"0x");
+            format_uint(obj, h.value, 16, 2, '0');
+            format(obj, "\",\"is_write\":", h.is_write, ",\"length\":", h.length, "}");
+        }
         append_machine(obj, emu, used, true, true);
         obj.append("}");
         write_object(id_buf, obj);
@@ -1232,7 +1281,7 @@ fn checkpoint_call(emu: X68kEmulator&, tool_name: const u8[:], args: const u8[:]
 fn tools_list(id_buf: const u8[:]) {
     var resp: u8[>..] = [];
     format(resp, "{\"jsonrpc\":\"2.0\",\"id\":", id_buf, ",\"result\":{\"tools\":[",
-        "{\"name\":\"arcl_run\",\"description\":\"Advance emulation by specified frames\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"frames\":{\"type\":\"integer\"}}}},",
+        "{\"name\":\"arcl_run\",\"description\":\"Advance by up to frames (default 1) and return paused. until_break (needs L2) stops as soon as an arcl_breakpoint entry fires: exec before the instruction at its address, read/write/access after the instruction (or DMA) that touched its range; mid-frame stops resume from the same point. text_match (needs L1) stops when that substring appears on the console. stop_reason is frames, breakpoint (with a breakpoint object) or text_match (with matched_line).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"frames\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":36000},\"until_break\":{\"type\":\"boolean\"},\"text_match\":{\"type\":\"string\"}}}},",
         "{\"name\":\"arcl_pause\",\"description\":\"Pause continuous emulation\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},",
         "{\"name\":\"arcl_resume\",\"description\":\"Resume continuous emulation\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},",
         "{\"name\":\"arcl_status\",\"description\":\"Read machine status\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},",
@@ -1261,7 +1310,7 @@ fn tools_list(id_buf: const u8[:]) {
         resp.append(",{\"name\":\"arcl_read_mem\",\"description\":\"Read memory bytes\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"address\":{\"type\":\"integer\"},\"length\":{\"type\":\"integer\"}}}}");
         resp.append(",{\"name\":\"arcl_step\",\"description\":\"Execute one instruction\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}");
         resp.append(",{\"name\":\"arcl_disasm\",\"description\":\"Disassemble 68000 instructions from an address (default: PC)\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"address\":{\"type\":\"string\"},\"count\":{\"type\":\"integer\"}}}}");
-        resp.append(",{\"name\":\"arcl_breakpoint\",\"description\":\"Set or clear one execution breakpoint\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"address\":{\"type\":\"string\"},\"action\":{\"type\":\"string\"}}}}");
+        resp.append(",{\"name\":\"arcl_breakpoint\",\"description\":\"add/remove/clear/list up to 8 breakpoints and memory watchpoints. add takes type exec/read/write/access, address (integer or hex string) and length (default 1) and returns an id; remove takes that id as bp_id. They stop only arcl_run with until_break and arcl_run_ahead. Without action, adds an exec breakpoint at address (default PC).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"add\",\"remove\",\"clear\",\"list\"]},\"type\":{\"type\":\"string\",\"enum\":[\"exec\",\"read\",\"write\",\"access\"]},\"address\":{},\"length\":{\"type\":\"integer\",\"minimum\":1},\"bp_id\":{\"type\":\"integer\"}}}}");
         resp.append(",{\"name\":\"arcl_write_mem\",\"description\":\"Write hex bytes to memory\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"address\":{},\"data\":{\"type\":\"string\"}},\"required\":[\"address\",\"data\"]}}");
         resp.append(",{\"name\":\"arcl_write_registers\",\"description\":\"Set named CPU registers\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}");
         resp.append(",{\"name\":\"arcl_run_ahead\",\"description\":\"Run copies of the machine ahead on worker threads without changing it; variants run in parallel with different held keys or joypad buttons\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"frames\":{\"type\":\"integer\"},\"keys\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"buttons\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"path\":{\"type\":\"string\"},\"variants\":{\"type\":\"array\",\"items\":{\"type\":\"object\"}}},\"required\":[\"frames\"]}}");
@@ -1668,22 +1717,73 @@ fn tool_disasm(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:]) {
     write_object(id_buf, obj);
 }
 
+// arcl_breakpoint: add (type exec/read/write/access、address、length) / remove (bp_id) / clear / list。
+// action を省くと、この版の元の形として、address (省けば PC) に実行のブレークポイントを足す。
 fn tool_breakpoint(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:]) {
     var action: u8[>..] = [];
-    extract_json_str(args, "action", action);
-    if action == "clear" {
-        emu.break_armed = false;
-        emu.hit_break = false;
-    } else {
-        let addr = extract_json_addr(args, "address", emu.cpu.pc & ADDR_MASK);
-        emu.break_pc = addr & ADDR_MASK;
-        emu.break_armed = true;
-        emu.hit_break = false;
-    }
-    var pc_str: u8[>..] = []; hex_u32(emu.break_pc, pc_str);
-    let armed = if emu.break_armed { "true" } else { "false" };
+    let have_action = extract_json_str(args, "action", action);
     var obj: u8[>..] = [];
-    format(obj, "{\"armed\":", armed, ",\"address\":\"", pc_str, "\"");
+    if !have_action || action == "add" || action == "set" {
+        var kind = BREAK_EXEC;
+        var type_s: u8[>..] = [];
+        if extract_json_str(args, "type", type_s) {
+            kind = brk::kind_of(type_s);
+            if kind < 0 {
+                write_text(id_buf, "'type' must be exec, read, write, or access", true);
+                return;
+            }
+        } else if have_action && action == "add" {
+            write_text(id_buf, "add requires string field 'type' (exec/read/write/access)", true);
+            return;
+        }
+        let present = json_has(args, "address");
+        if have_action && action == "add" && !present {
+            write_text(id_buf, "add requires field 'address' (integer or hex string)", true);
+            return;
+        }
+        let addr = extract_json_addr(args, "address", emu.cpu.pc) & ADDR_MASK;
+        let length = extract_json_int(args, "length", 1);
+        if length < 1 || length > 16777216 {
+            write_text(id_buf, "length must be between 1 and 16777216", true);
+            return;
+        }
+        let id = brk::add(kind, addr, length as u32);
+        if id < 0 {
+            write_text(id_buf, "breakpoint table is full (max 8 - remove or clear one first)", true);
+            return;
+        }
+        var ad_s: u8[>..] = []; hex_u32(addr, ad_s);
+        format(obj, "{\"action\":\"add\",\"id\":", id, ",\"type\":\"", brk::kind_name(kind), "\",\"address\":\"", ad_s,
+            "\",\"length\":", length);
+    } else if action == "remove" {
+        if !json_has(args, "bp_id") {
+            write_text(id_buf, "remove requires integer field 'bp_id'", true);
+            return;
+        }
+        let id = extract_json_int(args, "bp_id", 0);
+        if !brk::remove(id) {
+            write_text(id_buf, "no breakpoint with that id", true);
+            return;
+        }
+        format(obj, "{\"action\":\"remove\",\"id\":", id);
+    } else if action == "clear" {
+        brk::clear();
+        obj.append("{\"action\":\"clear\"");
+    } else if action == "list" {
+        obj.append("{\"action\":\"list\",\"breakpoints\":[");
+        var first = true;
+        for e in g_breaks {
+            if e.id == 0 { continue; }
+            if !first { obj.push(','); }
+            first = false;
+            var ad_s: u8[>..] = []; hex_u32(e.address, ad_s);
+            format(obj, "{\"id\":", e.id, ",\"type\":\"", brk::kind_name(e.kind), "\",\"address\":\"", ad_s, "\",\"length\":", e.length, "}");
+        }
+        obj.append("]");
+    } else {
+        write_text(id_buf, "action must be add, remove, clear, or list", true);
+        return;
+    }
     append_machine(obj, emu, 0, false, true);
     obj.append("}");
     write_object(id_buf, obj);

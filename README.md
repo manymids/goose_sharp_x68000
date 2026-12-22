@@ -192,6 +192,20 @@ stdio対応のMCPクライアントから、次のように起動します。初
 
 応答は `source_width` / `source_height`（元の画面）、`x` `y` `w` `h` `scale`、`width` / `height`（出力の大きさ）、`path`、`image_png_base64` です。`path` を省くとファイルは書きません。`arcl_input_macro` の `screenshot` も同じ引数で、結果は手順ごとの `result` に入ります。
 
+### `arcl_run` と `arcl_breakpoint`
+
+`arcl_run` は `frames`（既定1）のほかに、`arcl_windows_x68k` と同じ `until_break`（L2）と `text_match`（L1）を受け付けます。`until_break: true` ならブレークポイントに当たったところで、`text_match` ならその文字列がコンソールに出たところで止まり、`stop_reason` が `breakpoint`（当たったものを `breakpoint` に）または `text_match`（その行を `matched_line` に）になります。`until_break` がなければブレークポイントでは止まりません（`arcl_resume` や GUI でも止まりません）。
+
+`arcl_breakpoint` は最大8個のブレークポイントとウォッチポイントを持ちます。
+
+| `action` | 内容 |
+|---|---|
+| `add` | `type`（`exec` / `read` / `write` / `access`）、`address`、`length`（既定1）。番号 `id` を返す |
+| `remove` | `bp_id` に `add` が返した番号 |
+| `clear` / `list` | すべて消す / 一覧 |
+
+`exec` は範囲の番地の命令を実行する前に、`read` / `write` / `access` はその範囲に CPU か DMA が触れた命令の後に止まります（命令の読み込みは数えません）。`arcl_windows_x68k` はフレーム単位でしか止まれませんが、こちらは命令単位で止まり、フレームの途中で止まったときは次の `arcl_run` がその続きから進めます。`action` を省くと、この版の元の形として `address`（省けば PC）に `exec` を足します。`arcl_run_ahead` の写しは `until_break` なしでもブレークポイントで止まります。表はステートの保存・復元では変わりません。
+
 ### `arcl_mouse`・`arcl_input_state`・`arcl_audio_record`
 
 - `arcl_mouse` は `arcl_windows_x68k` と同じ形（`action` が `move` なら `dx` `dy`、`press` / `release` なら `button` に `left` か `right`）を受け付けます。`action` を省くと、この版の元の形（`dx` `dy` と、`left` / `right` に 0 か 1）です。`arcl_input_macro` の `mouse` も同じです。
@@ -256,7 +270,7 @@ stdio対応のMCPクライアントから、次のように起動します。初
 
 正確な公開ツールと引数は接続先の `tools/list` で確認できます。通常保存は0〜9の10スロット、名前付きsnapshotは最大32件、rewindは8件です。これらはメモリ上の保存で、終了後のファイル再開には対応していません。
 
-成功した復元は一時停止し、古いホスト入力・再生待ち音声・派生画面を無効にします。保存済みMFPキューとジョイパッド値は機械状態として復元します。新しい画面が必要な場合は次のフレームを実行してください。PCブレーク等によるフレーム途中からの完全再開は保証しません。
+成功した復元は一時停止し、古いホスト入力・再生待ち音声・派生画面を無効にします。保存済みMFPキューとジョイパッド値は機械状態として復元します。新しい画面が必要な場合は次のフレームを実行してください。ステートはフレームの境目から続けるので、ブレークポイントでフレームの途中に止まっているときに保存したものは、復元するとそのフレームの頭から進みます。
 
 ## コマンドライン
 
@@ -355,6 +369,7 @@ goose build src/test_core.goose -o ./test_core
 | [src/x68k_emu.goose](src/x68k_emu.goose) | フレーム進行と共通リセット |
 | [src/x68k_state.goose](src/x68k_state.goose) | 通常保存・snapshot・rewindの共通保存（RAM・ディスクイメージの写しを含む） |
 | [src/x68k_session.goose](src/x68k_session.goose) / [src/x68k_input.goose](src/x68k_input.goose) | フロントエンド共通の実行制御と入力 |
+| [src/x68k_break.goose](src/x68k_break.goose) | ブレークポイントとウォッチポイントの表 |
 | [src/mcp_server.goose](src/mcp_server.goose) / [src/mcp_args.goose](src/mcp_args.goose) | JSON-RPCの解析・公開ツール・応答 / 引数の取り出し |
 | [src/x68k_config.goose](src/x68k_config.goose) | GUI用INI。機械の保存状態とは独立 |
 | [src/x68k_ahead.goose](src/x68k_ahead.goose) | 先読み（別スレッドの写し / ウィンドウに見せる先の画面） |

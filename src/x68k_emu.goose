@@ -18,6 +18,7 @@ import .x68k_output;
 import .x68k_ram;
 import .x68k_rom;
 import .x68k_session_types;
+import .x68k_break;
 namespace emu;
 
 
@@ -32,9 +33,20 @@ struct X68kEmulator {
     is_paused: bool = false,
     clock_mhz: i32 = 10,
     clk_used: i32 = 0,
-    break_armed: bool = false,
-    break_pc: u32 = 0,
-    hit_break: bool = false,
+    // ブレークポイント (表は x68k_break)。break_stop のときだけ止まる (arcl_run の until_break、先読み)。
+    break_stop: bool = false,
+    hit_break: bool = false,      // 止まった。当たったものは g_break_hit
+    break_skip: bool = false,     // 実行のブレークポイントで止まった命令から続けるので、そこでは 1 回だけ見ない
+    break_skip_pc: u32 = 0,
+    // フレームの途中で止まったときの続き。次の run_frame はここから進める。
+    mid_frame: bool = false,
+    mf_vline: i32 = 0,
+    mf_clk_count: i32 = 0,
+    mf_line_started: bool = false,
+    mf_clk_total: i32 = 0,
+    mf_vline_total: i32 = 0,
+    mf_frame_len10: i32 = 0,
+    mf_is_31k: bool = false,
     // 直前のフレームで作った音 (右、左の順に交互)。ホストへは session が渡す
     audio: i16[AUDIO_FRAME_MAX * 2] = [0; AUDIO_FRAME_MAX * 2],
     audio_samples: i32 = 0,
@@ -91,6 +103,8 @@ fn reset(emu: X68kEmulator&) {
     emu.clk_used = 0;
     emu.clock_mhz = c_get_cpu_mhz();
     emu.hit_break = false;
+    emu.break_skip = false;
+    emu.mid_frame = false;
     emu.is_paused = true;
     emu.session.keys = [false; 128];
     emu.session.speed_live = false;
@@ -353,42 +367,80 @@ fn present(emu: X68kEmulator&) {
 
 // 1 フレーム分進める (px68k WinX68k_Exec と同じ走査線単位の進め方)。
 // ホストの状態には触らない (画面の大きさ、フレームバッファ、音は emu の中に置くだけ)。
-// ブレークポイントに当たったら、フレームの途中でも hit_break を立てて戻る。
+// emu.break_stop のときにブレークポイントに当たったら、フレームの途中でも hit_break を立てて戻る。
+// そのときは走査線と使ったクロックを emu に残し、次の呼び出しはフレームの続きから進める。
 fn run_frame(emu: X68kEmulator&) {
     assert(emu.active());
-    // bit4 が立っているのは 31kHz（px68k VID_MODE = MODE_HIGH）。サイクル予算の数値はそのまま。
-    let is_31k = (emu.mmu.crtc_regs[CRTC_R20_LO] & 0x10) != 0;
-    // 1 フレームの長さ (0.1 us 単位 = 10 MHz のクロック数)
-    let frame_len10: i32 = frame_cycles10(emu.mmu) as i32;
-    let mhz = if emu.clock_mhz > 0 { emu.clock_mhz } else { 10 };
-    let clk_total = (frame_len10 * mhz) / 10;
-    let vline_total = frame_lines(emu.mmu);
+    emu.hit_break = false;
+    if !emu.mid_frame {
+        // bit4 が立っているのは 31kHz（px68k VID_MODE = MODE_HIGH）。サイクル予算の数値はそのまま。
+        emu.mf_is_31k = (emu.mmu.crtc_regs[CRTC_R20_LO] & 0x10) != 0;
+        // 1 フレームの長さ (0.1 us 単位 = 10 MHz のクロック数)
+        emu.mf_frame_len10 = frame_cycles10(emu.mmu) as i32;
+        let mhz = if emu.clock_mhz > 0 { emu.clock_mhz } else { 10 };
+        emu.mf_clk_total = (emu.mf_frame_len10 * mhz) / 10;
+        emu.mf_vline_total = frame_lines(emu.mmu);
 
-    let hsync_clk = clk_total / vline_total;
-    let htotal = if emu.mmu.crtc_regs[CRTC_R00_LO] > 0 { emu.mmu.crtc_regs[CRTC_R00_LO] as i32 } else { 137 };
-    // GPIP7 は水平同期パルスの間だけ high (XEiJ): R00 + 1 桁のうち R01 + 1 桁。
-    emu.mmu.mfp.hsync_clk = hsync_clk;
-    emu.mmu.mfp.hsync_start = (((emu.mmu.crtc_regs[CRTC_R01_LO] as i32) + 1) * hsync_clk) / (htotal + 1);
-    emu.mmu.mfp.hsync_end = hsync_clk;
+        let hsync_clk = emu.mf_clk_total / emu.mf_vline_total;
+        let htotal = if emu.mmu.crtc_regs[CRTC_R00_LO] > 0 { emu.mmu.crtc_regs[CRTC_R00_LO] as i32 } else { 137 };
+        // GPIP7 は水平同期パルスの間だけ high (XEiJ): R00 + 1 桁のうち R01 + 1 桁。
+        emu.mmu.mfp.hsync_clk = hsync_clk;
+        emu.mmu.mfp.hsync_start = (((emu.mmu.crtc_regs[CRTC_R01_LO] as i32) + 1) * hsync_clk) / (htotal + 1);
+        emu.mmu.mfp.hsync_end = hsync_clk;
 
-    emu.ppu.begin_frame(emu.mmu);
+        emu.ppu.begin_frame(emu.mmu);
+        emu.mf_vline = 0;
+        emu.mf_clk_count = 0;
+        emu.mf_line_started = false;
+        emu.mid_frame = true;
+    }
+    let is_31k = emu.mf_is_31k;
+    let frame_len10 = emu.mf_frame_len10;
+    let clk_total = emu.mf_clk_total;
+    let vline_total = emu.mf_vline_total;
+    let watch = emu.break_stop;
 
-    var clk_count: i32 = 0;
-    for vline: i32 in vline_total {
-        line_start(emu, vline, vline_total);
+    var clk_count = emu.mf_clk_count;
+    var vline = emu.mf_vline;
+    while vline < vline_total {
+        if !emu.mf_line_started {
+            line_start(emu, vline, vline_total);
+            emu.mf_line_started = true;
+        }
 
         // この走査線のぶんだけ CPU を進める
         let clk_next = ((clk_total as i64) * ((vline + 1)) / (vline_total)) as i32;
+        if !watch {
+            // ふだんの経路。ブレークポイントを見ない
+            while clk_count < clk_next { clk_count += emu.step_core(); }
+        }
         while clk_count < clk_next {
-            if emu.break_armed && (emu.cpu.pc & ADDR_MASK) == (emu.break_pc & ADDR_MASK) {
-                emu.hit_break = true;
-                return;
+            if brk::any() {
+                let skip = emu.break_skip && emu.cpu.pc == emu.break_skip_pc;
+                if g_break_exec_on && !skip && brk::exec_hit(emu.cpu.pc) {
+                    emu.hit_break = true;
+                    emu.break_skip = true;
+                    emu.break_skip_pc = emu.cpu.pc;
+                    emu.mf_clk_count = clk_count;
+                    emu.mf_vline = vline;
+                    return;
+                }
+                emu.break_skip = false;
             }
             clk_count += emu.step_core();
+            if g_break_hit.pending {
+                emu.hit_break = true;
+                emu.mf_clk_count = clk_count;
+                emu.mf_vline = vline;
+                return;
+            }
         }
 
         line_end(emu, vline, vline_total, frame_len10 / vline_total);
+        emu.mf_line_started = false;
+        vline += 1;
     }
+    emu.mid_frame = false;
 
     fast_clear(emu, is_31k);
     // フレーム末の CRTC 設定を画面サイズへ反映

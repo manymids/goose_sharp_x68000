@@ -24,6 +24,7 @@ import .x68k_config;
 import .x68k_ahead;
 import .x68k_scc;
 import .x68k_bridge;
+import .x68k_break;
 
 var g_checks = 0;
 var g_failures = 0;
@@ -1203,6 +1204,39 @@ fn test_ahead_pace() {
     check("pace: a slow frame restarts the wait", n == 0);
 }
 
+// ブレークポイントとウォッチポイントの表 (x68k_break) と、MMU からの知らせ。
+fn test_breakpoints() {
+    fresh();
+    brk::clear();
+    g_break_hit = BreakHit {};
+    let a = brk::add(BREAK_WRITE, 0x3002, 2);
+    let b = brk::add(BREAK_READ, 0x3010, 1);
+    check("break: ids count up from where they were", a > 0 && b == a + 1);
+    check("break: a watchpoint turns the memory hook on", g_break_watch_on && !g_break_exec_on);
+    g_mmu.write32(0x3000, 0x11223344);
+    check("break: a long write over the range hits on its first byte", g_break_hit.pending && g_break_hit.id == a
+        && g_break_hit.address == 0x3002 && g_break_hit.value == 0x33 && g_break_hit.is_write);
+    g_break_hit = BreakHit {};
+    g_mmu.read32(0x3000);
+    check("break: a read does not trip a write watchpoint", !g_break_hit.pending);
+    g_mmu.read8(0x3010);
+    check("break: a read watchpoint", g_break_hit.pending && g_break_hit.id == b && !g_break_hit.is_write);
+    g_break_hit = BreakHit {};
+    g_break_fetching = true;
+    g_mmu.read16(0x3010);
+    g_break_fetching = false;
+    check("break: instruction fetches are not counted", !g_break_hit.pending);
+    check("break: remove takes the id", brk::remove(a) && !brk::remove(a));
+    let c = brk::add(BREAK_EXEC, 0x4000, 4);
+    check("break: an exec range", brk::exec_hit(0x4002) && g_break_hit.id == c && !brk::exec_hit(0x4004));
+    brk::clear();
+    check("break: clear turns both hooks off", !g_break_watch_on && !g_break_exec_on);
+    for _ in BREAK_MAX { brk::add(BREAK_EXEC, 0, 1); }
+    check("break: the table holds eight", brk::add(BREAK_EXEC, 0, 1) < 0);
+    brk::clear();
+    g_break_hit = BreakHit {};
+}
+
 fn main() {
     test_flag_helpers();
     test_conditions();
@@ -1231,6 +1265,7 @@ fn main() {
     test_output();
     test_config();
     test_ahead_pace();
+    test_breakpoints();
     print(g_checks - g_failures, " / ", g_checks, " checks passed");
     if g_failures > 0 { exit(1); }
 }

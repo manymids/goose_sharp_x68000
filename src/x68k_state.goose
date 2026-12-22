@@ -195,6 +195,8 @@ fn restore(emu: X68kEmulator&, bank: Bank, idx: i32) -> bool {
     disk::restore(slot.disk, section(layout, blob, SECTION_IMAGES), section(layout, blob, SECTION_IMAGES + 1),
         section(layout, blob, SECTION_IMAGES + 2));
     emu.cpu = slot.cpu;
+    emu.mid_frame = false;   // 保存した状態はフレームの境目から続ける
+    emu.break_skip = false;
     emu.mmu = slot.mmu;
     emu.total_frames = slot.total_frames;
     emu.total_cycles = slot.total_cycles;
