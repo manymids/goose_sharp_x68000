@@ -4,7 +4,8 @@
 arcl_windows_x68k の Musashi を 68030 に設定して取り出した 2 つの表から作る:
   opmap.txt   命令の最初のワード (0000-FFFF) ごとの Musashi の命令処理の名前
   cyc030.bin  命令の最初のワードごとの 68030 のサイクル数 (m68ki_cycles[3])
-使い方: gen_m30_tables.py opmap.txt cyc030.bin > src/m30_tables.goose
+  cyc040.bin  同じく 68040 のサイクル数 (m68ki_cycles[4])。命令の種類は 68030 と同じ表を使う
+使い方: gen_m30_tables.py opmap.txt cyc030.bin cyc040.bin > src/m30_tables.goose
 """
 import re, sys
 
@@ -37,7 +38,13 @@ def b32(v, n):
 def main():
     names = [l.split()[1] for l in open(sys.argv[1])]
     cyc = open(sys.argv[2], 'rb').read()
-    assert len(names) == 65536 and len(cyc) == 65536
+    cyc40 = open(sys.argv[3], 'rb').read()
+    assert len(names) == 65536 and len(cyc) == 65536 and len(cyc40) == 65536
+    runs40 = []
+    for i in range(65536):
+        if cyc[i] == cyc40[i]: continue
+        if runs40 and runs40[-1][0] + runs40[-1][1] == i and runs40[-1][2:] == [cyc[i], cyc40[i]]: runs40[-1][1] += 1
+        else: runs40.append([i, 1, cyc[i], cyc40[i]])
     fams = [family(n) for n in names]
     order = sorted(set(fams))
     fid = {f: i for i, f in enumerate(order)}
@@ -86,6 +93,21 @@ def main():
     w('            g_cyc.push(cy as! u8);')
     w('        }')
     w('        at += 8;')
+    w('    }')
+    w('}')
+    w('')
+    w('// 68030 と 68040 でサイクル数が違う命令: 先頭、個数、68030、68040 の並び。')
+    w('let CYC40: i32[%d] = [%s];' % (4 * len(runs40), ', '.join(str(x) for r in runs40 for x in r)))
+    w('')
+    w('// 68030 と 68040 を切り替える (g_m40 と命令表のサイクル数)。')
+    w('fn select_cpu(m40: bool) {')
+    w('    init_tables();')
+    w('    g_m40 = m40;')
+    w('    var k: i64 = 0;')
+    w('    while k < CYC40.len {')
+    w('        let cy = if m40 { CYC40[k + 3] } else { CYC40[k + 2] };')
+    w('        for i in CYC40[k + 1] { g_cyc[CYC40[k] + i] = cy as! u8; }')
+    w('        k += 4;')
     w('    }')
     w('}')
     w('')

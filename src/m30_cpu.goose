@@ -33,6 +33,9 @@ let EXC_UNINIT_INTERRUPT = 15;
 let EXC_SPURIOUS = 24;
 let EXC_TRAP_BASE = 32;
 
+// 68040 として動かす (X68030 の --cpu 68040)。命令表のサイクル、MOVEC、MMU、FPU、例外のフレームが変わる。
+var g_m40 = false;
+
 struct Cpu30 {
     d: u32[8] = [0; 8],
     a: u32[8] = [0; 8],      // a[7] は今のモードのスタックポインタ
@@ -60,6 +63,14 @@ struct Cpu30 {
     fault_cyc: i32 = 0,
     fault_d: u32[8] = [0; 8],
     fault_a: u32[8] = [0; 8],
+    // FPU (68040 だけ。m40_fpu.goose)。fp_hi は符号と指数の 16 ビット、fp_lo は仮数の 64 ビット。
+    fp_hi: u32[8] = [0; 8],
+    fp_lo: u64[8] = [0; 8],
+    fpcr: u32 = 0,
+    fpsr: u32 = 0,
+    fpiar: u32 = 0,
+    fp_round: u32 = 0,          // 丸めの向き (Musashi は FPCR を FMOVE で書いたときだけ変える)
+    fpu_just_reset: bool = false,
 }
 type ::Cpu30 = m30::Cpu30;
 
@@ -181,7 +192,7 @@ fn set_msp(c: Cpu30&, v: u32) { if sp_index(c.sr) == 2 { c.a[7] = v; } else { c.
 inline fn dfc_of(c: Cpu30&) -> u32 { return if (c.sr & M30_SR_S) != 0 { 5 } else { 1 }; }
 
 inline fn la(c: Cpu30&, m: M68kMMU&, a: u32, read: bool) -> u32 {
-    if !g_pm.enabled { return a; }
+    if !mmu_on() { return a; }
     return translate(m, a, dfc_of(c), read);
 }
 
@@ -220,7 +231,7 @@ inline fn pfc_of(c: Cpu30&) -> u32 { return if (c.sr & M30_SR_S) != 0 { 6 } else
 
 // PC 相対のオペランドの読み込み (プログラム空間)。
 fn rd_pc(c: Cpu30&, m: M68kMMU&, a: u32, size: i32) -> u32 {
-    let pa = if g_pm.enabled { translate(m, a, pfc_of(c), true) } else { a };
+    let pa = if mmu_on() { translate(m, a, pfc_of(c), true) } else { a };
     let v = phys_rw(m, pa, size);
     mark(c, m);
     return v;
@@ -234,14 +245,14 @@ fn phys_rw(m: M68kMMU&, a: u32, size: i32) -> u32 {
 
 // 機能コードを指定した読み書き (MOVES)。
 fn rd_fc(c: Cpu30&, m: M68kMMU&, a: u32, size: i32, fc: u32) -> u32 {
-    let pa = if g_pm.enabled { translate(m, a, fc, true) } else { a };
+    let pa = if mmu_on() { translate(m, a, fc, true) } else { a };
     let v = phys_rw(m, pa, size);
     mark(c, m);
     return v;
 }
 
 fn wr_fc(c: Cpu30&, m: M68kMMU&, a: u32, size: i32, v: u32, fc: u32) {
-    let pa = if g_pm.enabled { translate(m, a, fc, false) } else { a };
+    let pa = if mmu_on() { translate(m, a, fc, false) } else { a };
     if size == 1 { bus_w8(m, pa, v & 0xFF); }
     else if size == 2 { bus_w16(m, pa, v & 0xFFFF); }
     else { bus_w32(m, pa, v); }
@@ -256,14 +267,14 @@ fn wr32_pd(c: Cpu30&, m: M68kMMU&, a: u32, v: u32) {
 
 // Musashi は PC を進めてから読むので、失敗の控えの PC は進めたあとの値。
 fn fetch16(c: Cpu30&, m: M68kMMU&) -> u32 {
-    let v = bus_fetch16(m, if g_pm.enabled { translate(m, c.pc, pfc_of(c), true) } else { c.pc });
+    let v = bus_fetch16(m, if mmu_on() { translate(m, c.pc, pfc_of(c), true) } else { c.pc });
     c.pc += 2;
     mark(c, m);
     return v;
 }
 
 fn fetch32(c: Cpu30&, m: M68kMMU&) -> u32 {
-    let v = bus_fetch32(m, if g_pm.enabled { translate(m, c.pc, pfc_of(c), true) } else { c.pc });
+    let v = bus_fetch32(m, if mmu_on() { translate(m, c.pc, pfc_of(c), true) } else { c.pc });
     c.pc += 4;
     mark(c, m);
     return v;
@@ -408,8 +419,8 @@ fn frame2(c: Cpu30&, m: M68kMMU&, sr: u32, v: i32) {
 fn jump_vector(c: Cpu30&, m: M68kMMU&, v: i32) {
     c.pc = ((v as! u32) << 2) + c.vbr;
     var npc = rd32(c, m, c.pc);
-    // X68030 の IPL はアドレスエラーのベクタを $FF000C に持つ (arcl と同じ読み直し)。
-    if v == EXC_ADDRESS_ERROR && npc < 0x00FC0000 { npc = rd32(c, m, ((v as! u32) << 2) + 0x00FF0000); }
+    // X68030 の IPL はアドレスエラーのベクタを $FF000C に持つ (arcl と同じ読み直し、68030 だけ)。
+    if v == EXC_ADDRESS_ERROR && npc < 0x00FC0000 && !g_m40 { npc = rd32(c, m, ((v as! u32) << 2) + 0x00FF0000); }
     c.pc = npc;
 }
 
@@ -496,8 +507,8 @@ fn frame_a(c: Cpu30&, m: M68kMMU&, sr: u32, v: i32, pc: u32, addr: u32, ssw: u32
 fn address_error(c: Cpu30&, m: M68kMMU&) -> i32 {
     let fc = pfc_of(c);
     let sr = init_exception(c);
-    if c.ppc >= 0x00FC0200 && c.ppc <= 0x00FC02FF {
-        // X68030 の IPL の SCSI の入口は、arcl と同じくフォーマット 2 にする
+    if c.ppc >= 0x00FC0200 && c.ppc <= 0x00FC02FF && !g_m40 {
+        // X68030 の IPL の SCSI の入口は、arcl と同じくフォーマット 2 にする (68030 だけ)
         frame2(c, m, sr, EXC_ADDRESS_ERROR);
     } else {
         frame_a(c, m, sr, EXC_ADDRESS_ERROR, c.ppc, c.ppc, 0x0160 | fc);
@@ -556,7 +567,7 @@ fn step(c: Cpu30&, m: M68kMMU&) -> i32 {
     bus_begin(m, is_super(c));
     if (c.pc & 1) != 0 { return address_error(c, m); }
     let op: i32 = fetch16(c, m) as! i32;
-    c.ir = op;
+    if !bus_fault(m) { c.ir = op; }   // 命令の読み込みが失敗したら IR は前の命令のまま (Musashi と同じ)
     dispatch(c, m, op);
     if bus_fault(m) { return bus_fault_exception(c, m); }
     return c.cyc + op_cycles(op);
@@ -586,7 +597,9 @@ fn bus_fault_exception(c: Cpu30&, m: M68kMMU&) -> i32 {
         c.a = c.fault_a;
         if (c.ppc & 0x00FFFFFF) >= 0x00FF0000 { fc = 6; }
         let sr = init_exception(c);
-        if c.ppc >= 0x00FC0200 && c.ppc <= 0x00FC02FF {
+        if g_m40 {
+            frame_a(c, m, sr, v, c.pc, addr, 0x0120 | rw | fc);  // 68040: 失敗した時点の PC でフォーマット A
+        } else if c.ppc >= 0x00FC0200 && c.ppc <= 0x00FC02FF {
             frame2(c, m, sr, v);
         } else if addr == c.ppc {
             frame_a(c, m, sr, v, c.ppc, addr, 0x0120 | rw | fc);
@@ -597,7 +610,16 @@ fn bus_fault_exception(c: Cpu30&, m: M68kMMU&) -> i32 {
         c.d = c.save_d;
         c.a = c.save_a;
         let sr = init_exception(c);
-        frame_a(c, m, sr, v, c.pc, addr, 0x0120 | rw | fc);
+        if g_m40 {
+            // 68040: Musashi は 68000 と同じ形の 7 ワードのフレームを積む (フォーマットのワードなし)
+            push32(c, m, c.pc);
+            push16(c, m, sr);
+            push16(c, m, (c.ir as! u32) & 0xFFFF);
+            push32(c, m, addr);
+            push16(c, m, (if write { 0 } else { 0x10 }) | 0x08 | fc);
+        } else {
+            frame_a(c, m, sr, v, c.pc, addr, 0x0120 | rw | fc);
+        }
     }
     jump_vector(c, m, v);
     if bus_fault(m) {

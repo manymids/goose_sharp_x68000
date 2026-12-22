@@ -408,10 +408,23 @@ fn x_movec_cr(c: Cpu30&, m: M68kMMU&, op: i32) {
         0x002 => { wda(c, r, c.cacr); },
         0x800 => { wda(c, r, c.sp[0]); },
         0x801 => { wda(c, r, c.vbr); },
-        0x802 => { wda(c, r, c.caar); },
+        0x802 => { if g_m40 { illegal(c, m); } else { wda(c, r, c.caar); } },  // 68040 に CAAR はない
         0x803 => { wda(c, r, msp(c)); },
         0x804 => { wda(c, r, isp(c)); },
-        _ => { illegal(c, m); },
+        _ => {
+            if !g_m40 { illegal(c, m); return; }
+            match w & 0xFFF {
+                0x003 => { wda(c, r, g_pm.tc); },
+                0x004 => { wda(c, r, g_pm.itt0); },
+                0x005 => { wda(c, r, g_pm.itt1); },
+                0x006 => { wda(c, r, g_pm.dtt0); },
+                0x007 => { wda(c, r, g_pm.dtt1); },
+                0x805 => { wda(c, r, g_pm.mmusr40); },
+                0x806 => { wda(c, r, g_pm.urp); },
+                0x807 => { wda(c, r, g_pm.srp40); },
+                _ => { illegal(c, m); },
+            }
+        },
     }
 }
 
@@ -423,13 +436,27 @@ fn x_movec_rc(c: Cpu30&, m: M68kMMU&, op: i32) {
     match w & 0xFFF {
         0x000 => { c.sfc = v & 7; },
         0x001 => { c.dfc = v & 7; },
-        0x002 => { c.cacr = v & 0xFF1F; },
+        0x002 => { c.cacr = if g_m40 { v } else { v & 0xFF1F }; },
         0x800 => { c.sp[0] = v; },
         0x801 => { c.vbr = v; },
-        0x802 => { c.caar = v; },
+        0x802 => { if g_m40 { illegal(c, m); } else { c.caar = v; } },
         0x803 => { set_msp(c, v); },
         0x804 => { set_isp(c, v); },
-        _ => { illegal(c, m); },
+        _ => {
+            if !g_m40 { illegal(c, m); return; }
+            let p .= g_pm;
+            match w & 0xFFF {
+                0x003 => { p.tc = v; p.enabled = (v & 0x8000) != 0; },   // 68040 の TC: bit 15 で変換
+                0x004 => { p.itt0 = v; },
+                0x005 => { p.itt1 = v; },
+                0x006 => { p.dtt0 = v; },
+                0x007 => { p.dtt1 = v; },
+                0x805 => { p.mmusr40 = v; },
+                0x806 => { p.urp = v; },
+                0x807 => { p.srp40 = v; },
+                _ => { illegal(c, m); },
+            }
+        },
     }
 }
 
@@ -1282,9 +1309,32 @@ fn x_callm(c: Cpu30&, m: M68kMMU&, op: i32) { illegal(c, m); }
 fn x_rtm(c: Cpu30&, m: M68kMMU&, op: i32) { illegal(c, m); }
 fn x_line1010(c: Cpu30&, m: M68kMMU&, op: i32) { exception_ppc(c, m, EXC_1010); }
 fn x_line1111(c: Cpu30&, m: M68kMMU&, op: i32) { line1111(c, m); }
-fn x_cinv_cpush_40(c: Cpu30&, m: M68kMMU&, op: i32) { line1111(c, m); }
-fn x_move16(c: Cpu30&, m: M68kMMU&, op: i32) { let w = fetch16(c, m); line1111(c, m); }
-fn x_pflush(c: Cpu30&, m: M68kMMU&, op: i32) {}
+// CINV / CPUSH (68040)。キャッシュはないので、選んだキャッシュが「なし」のときの F ライン例外だけ。
+fn x_cinv_cpush_40(c: Cpu30&, m: M68kMMU&, op: i32) {
+    if !g_m40 { line1111(c, m); return; }
+    if !is_super(c) { privilege(c, m); return; }
+    if ((op >> 6) & 3) == 0 { line1111(c, m); }
+}
+
+// MOVE16 (Ax)+,(Ay)+ (68040)。Musashi と同じく 16 バイトの境界にはそろえない。
+fn x_move16(c: Cpu30&, m: M68kMMU&, op: i32) {
+    let w = fetch16(c, m);
+    if !g_m40 { line1111(c, m); return; }
+    let ax = op & 7;
+    let ay: i32 = ((w >> 12) & 7) as! i32;
+    for k in 4 {
+        let off = (4 * k) as! u32;
+        let v = rd32(c, m, c.a[ax] + off);
+        wr32(c, m, c.a[ay] + off, v);
+    }
+    c.a[ax] += 16;
+    c.a[ay] += 16;
+}
+
+// PFLUSH (68040 の F5xx): 何もしない (特権だけ確かめる)。68030 では何もしない。
+fn x_pflush(c: Cpu30&, m: M68kMMU&, op: i32) {
+    if g_m40 && !is_super(c) { privilege(c, m); }
+}
 
 // コプロセッサ命令 (FPU 以外の ID)。予約の ID 6, 7 だけ F ライン例外。
 fn cp_reserved(op: i32) -> bool { return ((op >> 9) & 7) >= 6; }
@@ -1325,4 +1375,7 @@ fn absorb_fpu(c: Cpu30&, m: M68kMMU&, op: i32) {
 }
 
 // PMOVE / PFLUSH / PTEST (68030 の MMU)。m30_mmu.goose。
-fn x_pmmu(c: Cpu30&, m: M68kMMU&, op: i32) { pmmu_op(c, m, op); }
+fn x_pmmu(c: Cpu30&, m: M68kMMU&, op: i32) {
+    if g_m40 { line1111(c, m); return; }   // 68040 に PMOVE はない
+    pmmu_op(c, m, op);
+}
