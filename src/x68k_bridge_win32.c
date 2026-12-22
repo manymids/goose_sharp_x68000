@@ -394,6 +394,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             if (id >= 711 && id <= 713) { g_pending_cmd = 21 + (int)(id - 711); return 0; }
             switch (id) {
                 case 103: g_pending_cmd = 3; break; // Reset
+                case 105: g_pending_cmd = 4; break; // Pause / Resume
+                case 106: g_pending_cmd = 5; break; // Save Screenshot
                 case 104: g_is_open = false; DestroyWindow(hwnd); break;
                 case 201: win32_set_scale(1); break;
                 case 202: win32_set_scale(2); break;
@@ -476,6 +478,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             uint32_t mask = 0;
             switch (wParam) {
                 case VK_F5: if (down) g_pending_cmd = 3; break;
+                case VK_PAUSE: if (down && !repeat) g_pending_cmd = 4; break;
                 case VK_ESCAPE: if (down) mask = (1 << 8); break;
                 default: break;
             }
@@ -666,6 +669,8 @@ bool win32_ui_init(X68kByteView title_bytes, int w, int h, int scale) {
     // File Menu
     HMENU hFileMenu = CreatePopupMenu();
     AppendMenuA(hFileMenu, MF_STRING, 103, "&Reset\tF5");
+    AppendMenuA(hFileMenu, MF_STRING, 105, "&Pause / Resume\tPause");
+    AppendMenuA(hFileMenu, MF_STRING, 106, "Save &Screenshot (PNG)");
     AppendMenuA(hFileMenu, MF_SEPARATOR, 0, NULL);
     AppendMenuA(hFileMenu, MF_STRING, 104, "E&xit\tAlt+F4");
     AppendMenuA(hMenuBar, MF_POPUP, (UINT_PTR)hFileMenu, "&File");

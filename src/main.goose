@@ -76,6 +76,8 @@ fn pump_host_keys(emu: X68kEmulator&) {
 }
 
 let UI_COMMAND_RESET = 3; // メニュー / F5
+let UI_COMMAND_PAUSE = 4; // メニュー / Pause キー: 一時停止と再開
+let UI_COMMAND_SHOT = 5;  // メニュー / PrintScreen キー (Linux): 画面を PNG で保存
 
 // ウィンドウのメニューが出すディスクの出し入れ (c_gui_take_media_request の戻り値)
 let MEDIA_FD0_INSERT = 1;
@@ -150,6 +152,21 @@ fn slot_path(out: u8[>..]&, slot: i32) {
 // ステートの保存と読み込みのメニューを行う。うまくいかなければ理由を出す。
 // session の保存と読み込みは機械を止める (MCP はそれを待って次の指示を出す)。ウィンドウではすぐ再開する。
 fn apply_state_command(emu: X68kEmulator&, command: i32) {
+    if command == UI_COMMAND_PAUSE {
+        if emu.is_paused { session::resume(emu, win32_ui_get_ticks_ms()); } else { session::pause(emu, win32_ui_get_ticks_ms()); }
+        write_stderr(if emu.is_paused { "paused\n" } else { "resumed\n" });
+        return;
+    }
+    if command == UI_COMMAND_SHOT {
+        // 作業ディレクトリに、フレーム番号の付いた名前で書く
+        let shot = str("x68k_", emu.total_frames, ".png");
+        if output::save_image(shot, emu.ppu.fb[..], emu.ppu.screen_w, emu.ppu.screen_h) {
+            write_stderr(str("screenshot: ", shot, "\n"));
+        } else {
+            c_ui_warning(str("Could not write ", shot, "."));
+        }
+        return;
+    }
     let was_paused = emu.is_paused;
     var path: u8[>..] = [];
     if command >= UI_COMMAND_SAVE_SLOT && command < UI_COMMAND_SAVE_SLOT + UI_STATE_SLOTS {
@@ -179,7 +196,7 @@ fn apply_state_command(emu: X68kEmulator&, command: i32) {
 // emu を渡すと (ウィンドウで遊ぶとき)、State メニューもここで行う。
 fn reset_requested(emu: X68kEmulator&, with_state: bool) -> bool {
     let command = win32_ui_get_command();
-    if with_state { apply_state_command(emu, command); }
+    if with_state || command == UI_COMMAND_PAUSE || command == UI_COMMAND_SHOT { apply_state_command(emu, command); }
     return apply_menu_media() || command == UI_COMMAND_RESET;
 }
 

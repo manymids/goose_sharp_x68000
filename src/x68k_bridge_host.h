@@ -22,7 +22,7 @@ extern int g_src_w, g_src_h;
 /* Window state that the frontend loop collects once per frame. */
 extern int g_scale;
 extern uint32_t g_keys;              /* bit 8: Esc held */
-extern int g_pending_cmd;            /* 3 reset, 11-13 save slot, 21-23 load slot */
+extern int g_pending_cmd;            /* 3 reset, 4 pause/resume, 5 screenshot, 11-13 save slot, 21-23 load slot */
 extern int g_settings_changed;
 extern int g_menu_width;
 

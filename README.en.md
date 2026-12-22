@@ -79,6 +79,8 @@ You can also specify an alternate BIOS directory or a boot disk directly.
 | Menu / Key | Action |
 |---|---|
 | File → Reset / F5 | Resets the machine; in the GUI, execution resumes |
+| File → Pause / Resume / Pause key | Pause and resume (also with ARCL when the window is open) |
+| File → Save Screenshot | Saves the screen as `x68k_<frame>.png` in the working directory |
 | FD0 → Open / Eject | Insert/eject the boot floppy. A successful insert triggers a reset |
 | FD1 → Open / Eject | Insert/eject the second floppy |
 | HDD → Open / Eject | Insert/eject the SASI HDD. A successful insert ejects both floppies and triggers a reset |
@@ -343,6 +345,8 @@ The Linux window (SDL2) has no menus. For now, these keys and dropping a file st
 |---|---|
 | F5 | Reset |
 | F11 | Switch the display scale between 1x and 2x |
+| Pause | Pause and resume |
+| PrintScreen | Saves the screen as `x68k_<frame>.png` in the working directory |
 | F12 / middle click | Capture and release the mouse |
 | Esc / closing the window | Quit |
 | Dropping a disk image on the window | Insert it into FD0 and reset (`.hdf` / `.hds` go to the HDD) |
