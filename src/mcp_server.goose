@@ -144,6 +144,14 @@ fn write_object(id: const u8[:], obj: const u8[:]) {
     c_io_write_line(resp[0], resp.len as i32);
 }
 
+// value / 10^decimals を小数で書く (value は 0 以上)。
+fn append_fixed(out: u8[>..]&, value: i64, decimals: i32) {
+    var div: i64 = 1;
+    for _ in decimals { div *= 10; }
+    format(out, value / div, ".");
+    format_uint(out, (value % div) as u64, 10, decimals, '0');
+}
+
 fn append_machine(out: u8[>..]&, emu: X68kEmulator&, frames_used: i32, with_frames: bool, comma: bool) {
     let state = if emu.is_paused { "paused" } else { "running" };
     if comma { out.append(","); }
@@ -552,17 +560,21 @@ fn tool_input_state(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:]) 
     var obj: u8[>..] = [];
     obj.append("{\"keys\":[");
     var first = true;
-    append_named_key(emu, obj, "a", first);
-    append_named_key(emu, obj, "b", first);
-    append_named_key(emu, obj, "space", first);
-    append_named_key(emu, obj, "return", first);
-    append_named_key(emu, obj, "enter", first);
-    append_named_key(emu, obj, "shift", first);
-    append_named_key(emu, obj, "lshift", first);
-    append_named_key(emu, obj, "up", first);
-    append_named_key(emu, obj, "down", first);
-    append_named_key(emu, obj, "left", first);
-    append_named_key(emu, obj, "right", first);
+    // 押しているキーをすべて、arcl_key の名前で (同じキーに名前が 2 つあれば最初のもの)
+    let names: const u8[:][45] = ["space", "return", "tab", "backspace", "escape", "up", "down", "left", "right",
+        "shift", "ctrl", "opt1", "opt2", "home", "del", "rollup", "rolldown", "undo", "clr", "help", "kana", "romaji",
+        "code", "caps", "ins", "hiragana", "zenkaku", "break", "copy", "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8",
+        "f9", "f10", "xf1", "xf2", "xf3", "xf4", "xf5", "0"];
+    var letter: u8[1] = ['a'];
+    for i in 26 {
+        letter[0] = 'a' + (i as u8);
+        append_named_key(emu, obj, letter[..], first);
+    }
+    for i in 10 {
+        letter[0] = '0' + (i as u8);
+        append_named_key(emu, obj, letter[..], first);
+    }
+    for name in names[..44] { append_named_key(emu, obj, name, first); }
     obj.append("],\"joypad\":[");
     var jfirst = true;
     for port in 2 {
@@ -574,34 +586,83 @@ fn tool_input_state(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:]) 
         if (joy & 0x20) == 0 { if !jfirst { obj.append(","); } obj.append("{\"port\":"); format(obj, port, ",\"button\":\"a\"}"); jfirst = false; }
         if (joy & 0x40) == 0 { if !jfirst { obj.append(","); } obj.append("{\"port\":"); format(obj, port, ",\"button\":\"b\"}"); jfirst = false; }
     }
-    obj.append("],\"mouse\":{\"left\":false,\"right\":false,\"pending_dx\":0,\"pending_dy\":0}");
+    let scc .= emu.mmu.scc;
+    format(obj, "],\"mouse\":{\"left\":", (scc.buttons & 1) != 0, ",\"right\":", (scc.buttons & 2) != 0,
+        ",\"pending_dx\":", scc.move_x, ",\"pending_dy\":", scc.move_y, "}");
     append_machine(obj, emu, 0, false, true);
     obj.append("}");
     write_object(id_buf, obj);
 }
 
-// マウス (SCC) を dx, dy 動かし、left / right が 0 か 1 ならボタンをその状態にする (省けば今のまま)。
-// 動きはソフトが次にマウスを読んだときに届く。
-fn tool_mouse(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:]) {
+// マウス (SCC)。arcl_windows_x68k と同じ形 (action が move なら dx, dy、press / release なら button) と、
+// この版の元の形 (dx, dy と left / right を 0 か 1、省けば今のまま) の両方を受け付ける。
+// 動きはソフトが次にマウスを読んだときに届く。obj には閉じ括弧を付けない。
+fn mouse_apply(emu: X68kEmulator&, args: const u8[:], obj: u8[>..]&, err: u8[>..]&) -> bool {
+    let scc .= emu.mmu.scc;
+    var act: u8[>..] = [];
+    if extract_json_str(args, "action", act) {
+        if act == "move" {
+            let dx = extract_json_int(args, "dx", 0);
+            let dy = extract_json_int(args, "dy", 0);
+            guard dx >= -4096 && dx <= 4096 && dy >= -4096 && dy <= 4096 else {
+                err.append("dx and dy must be between -4096 and 4096");
+                return false;
+            }
+            scc.move(dx, dy);
+            format(obj, "{\"action\":\"move\",\"dx\":", dx, ",\"dy\":", dy);
+            return true;
+        }
+        if act == "press" || act == "release" {
+            var btn: u8[>..] = [];
+            if !extract_json_str(args, "button", btn) {
+                err.append("missing required string field 'button' (left/right)");
+                return false;
+            }
+            let down = act == "press";
+            var l = (scc.buttons & 1) != 0;
+            var r = (scc.buttons & 2) != 0;
+            if btn == "left" { l = down; }
+            else if btn == "right" { r = down; }
+            else {
+                err.append("button must be left or right");
+                return false;
+            }
+            scc.set_buttons(l, r);
+            format(obj, "{\"action\":\"", act, "\",\"button\":\"", btn, "\"");
+            return true;
+        }
+        err.append("action must be move, press, or release");
+        return false;
+    }
     let dx = extract_json_int(args, "dx", 0);
     let dy = extract_json_int(args, "dy", 0);
     let left = extract_json_int(args, "left", -1);
     let right = extract_json_int(args, "right", -1);
     guard dx >= -4096 && dx <= 4096 && dy >= -4096 && dy <= 4096 else {
-        write_text(id_buf, "dx and dy must be between -4096 and 4096", true);
-        return;
+        err.append("dx and dy must be between -4096 and 4096");
+        return false;
     }
     guard left >= -1 && left <= 1 && right >= -1 && right <= 1 else {
-        write_text(id_buf, "left and right must be 0 or 1", true);
-        return;
+        err.append("left and right must be 0 or 1");
+        return false;
     }
-    let scc .= emu.mmu.scc;
     scc.move(dx, dy);
     let l = if left < 0 { (scc.buttons & 1) != 0 } else { left == 1 };
     let r = if right < 0 { (scc.buttons & 2) != 0 } else { right == 1 };
     scc.set_buttons(l, r);
+    format(obj, "{\"pending_dx\":", scc.move_x, ",\"pending_dy\":", scc.move_y, ",\"left\":", l, ",\"right\":", r);
+    return true;
+}
+
+fn tool_mouse(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:]) {
     var obj: u8[>..] = [];
-    format(obj, "{\"pending_dx\":", scc.move_x, ",\"pending_dy\":", scc.move_y, ",\"left\":", l, ",\"right\":", r, "}");
+    var err: u8[>..] = [];
+    if !mouse_apply(emu, args, obj, err) {
+        write_text(id_buf, err, true);
+        return;
+    }
+    append_machine(obj, emu, 0, false, true);
+    obj.append("}");
     write_object(id_buf, obj);
 }
 
@@ -720,8 +781,11 @@ fn macro_step(emu: X68kEmulator&, op: const u8[:], step: const u8[:], frames_use
     if op == "clear_input" {
         input::release_held_keys(emu);
     } else if op == "mouse" {
-        step_ok = false;
-        err.append("mouse is not available until SCC");
+        step_ok = mouse_apply(emu, step, res, err);
+        if step_ok {
+            append_machine(res, emu, 0, false, true);
+            res.append("}");
+        }
     } else if op == "key" {
         var key_name: u8[>..] = [];
         var act_buf: u8[>..] = [];
@@ -1176,15 +1240,15 @@ fn tools_list(id_buf: const u8[:]) {
         "{\"name\":\"arcl_save_state\",\"description\":\"Save emulator state in slot; with path, also write a state file\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"slot\":{\"type\":\"integer\"},\"path\":{\"type\":\"string\"}}}},",
         "{\"name\":\"arcl_load_state\",\"description\":\"Restore emulator state from slot; with path, also read it from a state file\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"slot\":{\"type\":\"integer\"},\"path\":{\"type\":\"string\"}}}}");
     if (g_mcp_layers & MCP_LAYER_L0) != 0 {
-        resp.append(",{\"name\":\"arcl_screenshot\",\"description\":\"Save the current frame to a file: PNG if the path ends in .png, otherwise BMP\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}}}}");
+        resp.append(",{\"name\":\"arcl_screenshot\",\"description\":\"Return the current frame as PNG (inline base64 image_png_base64, default on), optionally cropped to x/y/w/h, scaled by an integer factor (nearest neighbour), with magenta gridlines every grid source dots (needs scale>=2); path also writes a file (PNG if it ends in .png, otherwise BMP). Does not advance the machine.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"integer\",\"minimum\":0},\"y\":{\"type\":\"integer\",\"minimum\":0},\"w\":{\"type\":\"integer\",\"minimum\":1},\"h\":{\"type\":\"integer\",\"minimum\":1},\"scale\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":16},\"grid\":{\"type\":\"integer\",\"minimum\":0},\"path\":{\"type\":\"string\"},\"inline\":{\"type\":\"boolean\"}}}}");
         resp.append(",{\"name\":\"arcl_key\",\"description\":\"Press, release, or tap one keyboard key\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\"},\"action\":{\"type\":\"string\"}}}}");
         resp.append(",{\"name\":\"arcl_type\",\"description\":\"Type an ASCII string\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"},\"frames\":{\"type\":\"integer\"}},\"required\":[\"text\"]}}");
-        resp.append(",{\"name\":\"arcl_clear_input\",\"description\":\"Release held keys and joypad buttons\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}");
+        resp.append(",{\"name\":\"arcl_clear_input\",\"description\":\"Releases every held key, joypad button and mouse button, and drops any undelivered mouse motion. Does not advance the machine.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}");
         resp.append(",{\"name\":\"arcl_joypad\",\"description\":\"Set joypad button state\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"button\":{\"type\":\"string\"},\"action\":{\"type\":\"string\"},\"port\":{\"type\":\"integer\"}}}}");
-        resp.append(",{\"name\":\"arcl_mouse\",\"description\":\"Move the mouse by dx, dy (right and down are positive) and set the buttons (left/right 0 or 1; omit to keep)\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"dx\":{\"type\":\"integer\"},\"dy\":{\"type\":\"integer\"},\"left\":{\"type\":\"integer\"},\"right\":{\"type\":\"integer\"}}}}");
-        resp.append(",{\"name\":\"arcl_input_state\",\"description\":\"Report held keys and joypad buttons\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}");
+        resp.append(",{\"name\":\"arcl_mouse\",\"description\":\"action move adds dx, dy (right and down are positive); press/release holds or releases button left/right. Without action: move by dx, dy and set left/right to 0 or 1 (omit to keep)\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"move\",\"press\",\"release\"]},\"button\":{\"type\":\"string\",\"enum\":[\"left\",\"right\"]},\"dx\":{\"type\":\"integer\"},\"dy\":{\"type\":\"integer\"},\"left\":{\"type\":\"integer\"},\"right\":{\"type\":\"integer\"}}}}");
+        resp.append(",{\"name\":\"arcl_input_state\",\"description\":\"Reports every held key (by arcl_key name), held joypad button, and the mouse buttons and undelivered motion. Does not advance the machine.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}");
         resp.append(",{\"name\":\"arcl_input_macro\",\"description\":\"Run up to 16 input steps\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"steps\":{\"type\":\"array\"}},\"required\":[\"steps\"]}}");
-        resp.append(",{\"name\":\"arcl_audio_record\",\"description\":\"Start, stop, or query audio capture\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\"},\"path\":{\"type\":\"string\"}}}}");
+        resp.append(",{\"name\":\"arcl_audio_record\",\"description\":\"start begins capturing audio (44100 Hz stereo s16, capped at 60 s; samples beyond are dropped and reported as truncated); stop ends it and reports frames/seconds/peak/rms/silent, optionally writing a WAV to path and/or including it as base64 audio_wav_base64 (inline, default false, up to 2 MB); status reports without stopping. Does not advance the machine.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"start\",\"stop\",\"status\"]},\"path\":{\"type\":\"string\"},\"inline\":{\"type\":\"boolean\"}},\"required\":[\"action\"]}}");
     }
     if (g_mcp_layers & MCP_LAYER_L1) != 0 {
         resp.append(",{\"name\":\"arcl_console_read\",\"description\":\"Read visible console text from TVRAM\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}");
@@ -1430,7 +1494,9 @@ fn tool_audio_record(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:])
         let on = if st.active { "true" } else { "false" };
         let tr = if st.truncated { "true" } else { "false" };
         var obj: u8[>..] = [];
-        format(obj, "{\"action\":\"status\",\"active\":", on, ",\"frames\":", st.frames, ",\"truncated\":", tr);
+        format(obj, "{\"action\":\"status\",\"active\":", on, ",\"frames\":", st.frames, ",\"seconds\":");
+        append_fixed(obj, (st.frames * 1000 + 22050) / 44100, 3);
+        format(obj, ",\"truncated\":", tr);
         append_machine(obj, emu, 0, false, true);
         obj.append("}");
         write_object(id_buf, obj);
@@ -1447,7 +1513,27 @@ fn tool_audio_record(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:])
         let tr = if trunc { "true" } else { "false" };
         let sil = if silent { "true" } else { "false" };
         var obj: u8[>..] = [];
-        format(obj, "{\"action\":\"stop\",\"frames\":", frames, ",\"truncated\":", tr, ",\"peak\":", peak, ",\"silent\":", sil);
+        format(obj, "{\"action\":\"stop\",\"frames\":", frames, ",\"seconds\":");
+        append_fixed(obj, (frames * 1000 + 22050) / 44100, 3);
+        format(obj, ",\"truncated\":", tr, ",\"peak\":", peak, ",\"rms\":");
+        append_fixed(obj, (output::captured_rms() * 100.0 + 0.5) as! i64, 2);
+        format(obj, ",\"silent\":", sil);
+        if path_buf.len > 0 {
+            obj.append(",\"path\":");
+            json_append_quoted(obj, path_buf);
+        }
+        // inline の WAV は 2 MB (約 12 秒) まで。長い録音は path に書いて読むこと。
+        if extract_json_bool(args, "inline", false) && frames > 0 {
+            if frames * 4 + 44 <= 2097152 {
+                var wav: u8[>..] = [];
+                output::captured_wav(wav);
+                obj.append(",\"audio_wav_base64\":\"");
+                base64::encode(obj, wav[..]);
+                obj.push('"');
+            } else {
+                obj.append(",\"inline_omitted\":\"longer than 2 MB of WAV; pass path instead\"");
+            }
+        }
         append_machine(obj, emu, 0, false, true);
         obj.append("}");
         write_object(id_buf, obj);

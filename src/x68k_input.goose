@@ -171,6 +171,10 @@ fn release_held_keys(emu: X68kEmulator&) {
     }
     emu.mmu.joy1 = 0xFF;
     emu.mmu.joy2 = 0xFF;
+    // マウスのボタンを離し、まだ送っていない動きを捨てる
+    emu.mmu.scc.set_buttons(false, false);
+    emu.mmu.scc.move_x = 0;
+    emu.mmu.scc.move_y = 0;
     c_host_input_discard();
 }
 

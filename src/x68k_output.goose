@@ -4,6 +4,7 @@
 
 import std;
 import os;
+import math;
 namespace output;
 
 let ::CAPTURE_RATE = 44100;
@@ -299,6 +300,24 @@ fn wav_bytes(samples: const i16[:], out: u8[>..]&) {
     out.append("data");
     put32(out, data);
     for s in samples { put16(out, s as! u16); }
+}
+
+// 止めたあとの録音の二乗平均の平方根 (左右の全サンプル)。
+fn captured_rms() -> f64 {
+    let n = g_capture.frames * 2;
+    if n == 0 { return 0.0; }
+    var sum: f64 = 0.0;
+    for s in g_capture_buf[..n] {
+        let v: f64 = s;
+        sum += v * v;
+    }
+    let count: f64 = n;
+    return sqrt(sum / count);
+}
+
+// 止めたあとの録音を WAV のバイト列にする。
+fn captured_wav(out: u8[>..]&) {
+    wav_bytes(g_capture_buf[..g_capture.frames * 2], out);
 }
 
 // 録音を止める。path が空でなければ WAV に書く。

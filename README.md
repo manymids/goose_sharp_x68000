@@ -192,6 +192,12 @@ stdio対応のMCPクライアントから、次のように起動します。初
 
 応答は `source_width` / `source_height`（元の画面）、`x` `y` `w` `h` `scale`、`width` / `height`（出力の大きさ）、`path`、`image_png_base64` です。`path` を省くとファイルは書きません。`arcl_input_macro` の `screenshot` も同じ引数で、結果は手順ごとの `result` に入ります。
 
+### `arcl_mouse`・`arcl_input_state`・`arcl_audio_record`
+
+- `arcl_mouse` は `arcl_windows_x68k` と同じ形（`action` が `move` なら `dx` `dy`、`press` / `release` なら `button` に `left` か `right`）を受け付けます。`action` を省くと、この版の元の形（`dx` `dy` と、`left` / `right` に 0 か 1）です。`arcl_input_macro` の `mouse` も同じです。
+- `arcl_input_state` は押しているキーをすべて `arcl_key` の名前で返し、マウスのボタンとまだ届いていない動きも返します。`arcl_clear_input` はマウスのボタンも離し、届いていない動きを捨てます。
+- `arcl_audio_record` の `stop` は `seconds` と `rms` も返し、`inline: true` で WAV を base64 の `audio_wav_base64` に入れます（2 MB、約12秒まで。長いときは `inline_omitted` を返すので `path` を使ってください）。
+
 ### `arcl_key` で使えるキー名
 
 | 種類 | 名前 |

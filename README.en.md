@@ -193,6 +193,12 @@ The arguments and the response are the same as in `arcl_windows_x68k`.
 
 The response has `source_width` / `source_height` (the source screen), `x` `y` `w` `h` `scale`, `width` / `height` (the output size), `path` and `image_png_base64`. Without `path`, no file is written. The `screenshot` step of `arcl_input_macro` takes the same arguments, and its result goes in that step's `result`.
 
+### `arcl_mouse`, `arcl_input_state`, `arcl_audio_record`
+
+- `arcl_mouse` takes the `arcl_windows_x68k` form (`action` `move` with `dx` `dy`, or `press` / `release` with `button` `left` or `right`). Without `action` it takes this version's original form (`dx` `dy`, and `left` / `right` set to 0 or 1). The `mouse` step of `arcl_input_macro` is the same.
+- `arcl_input_state` returns every held key by its `arcl_key` name, and the mouse buttons and the motion not yet delivered. `arcl_clear_input` also releases the mouse buttons and drops that motion.
+- `arcl_audio_record`'s `stop` also returns `seconds` and `rms`, and with `inline: true` puts the WAV, base64-encoded, in `audio_wav_base64` (up to 2 MB, about 12 seconds; longer recordings return `inline_omitted`, so use `path`).
+
 ### Key names for `arcl_key`
 
 | Kind | Names |
