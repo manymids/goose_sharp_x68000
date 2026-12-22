@@ -6,7 +6,8 @@ FILT = (int(sys.argv[3], 16), int(sys.argv[4], 16)) if len(sys.argv) > 4 else No
 ORACLE = os.environ.get('ORACLE', 'tools/m30/oracle/out/m30')
 GOOSE = os.environ.get('G30', 'tools/m30/out/t30')
 names = [l.split()[1] for l in open(os.environ.get('OPMAP', os.path.join(os.path.dirname(ORACLE), 'opmap.txt')))]
-EXCLUDE = set()
+M40 = os.environ.get('M40') == '1'   # 68040 (照合プログラムは -DM40、Goose は --m40)
+EXCLUDE = set() if os.environ.get('FPU') == '1' or not M40 else {'040fpu0_32', '040fpu1_32'}
 ops = [i for i in range(65536) if names[i] not in EXCLUDE and (FILT is None or (i & FILT[0]) == FILT[1])]
 r = random.Random(SEED)
 def rv():
@@ -34,7 +35,26 @@ def mmu_state():
     if not en and r.random() < 0.2: tc = r.getrandbits(32) & 0x7FFFFFFF
     def lim(): return (r.getrandbits(32) & ~3) | r.choice([0, 1, 2, 3, 2, 3])
     def tt(): return r.getrandbits(32) & ~(0 if r.random() < 0.3 else 0x8000)
+    if M40:
+        tc = (r.getrandbits(32) & ~0x8000) | (0x8000 if en else 0)
     return [tc, lim(), r.getrandbits(32), lim(), r.getrandbits(32), tt(), tt(), r.getrandbits(16), 1 if en else 0]
+def tt40():
+    v = r.getrandbits(32)
+    if r.random() < 0.7: v &= ~0x8000
+    return v
+def fx80():
+    k = r.random()
+    if k < 0.1: return [r.choice([0, 0x8000, 0x7FFF, 0xFFFF]), r.choice([0, 0x80000000, 0xC0000000, 0xFFFFFFFF, 0x40000000]), r.choice([0, 0xFFFFFFFF])]
+    if k < 0.5:  # 小さな整数・普通の数
+        e = 0x3FFF + r.randrange(-40, 40)
+        return [e | (r.getrandbits(1) << 15), 0x80000000 | r.getrandbits(31), r.choice([0, r.getrandbits(32)])]
+    if k < 0.6: return [r.getrandbits(1) << 15, r.getrandbits(32) & 0x7FFFFFFF, r.getrandbits(32)]   # 非正規化数
+    return [r.getrandbits(16), r.getrandbits(32), r.getrandbits(32)]
+def m40_state():
+    fpcr = r.getrandbits(32) & (0x0000FFF0 if r.random() < 0.5 else 0xFFFFFFFF)
+    v = [r.getrandbits(32), r.getrandbits(32), tt40(), tt40(), tt40(), tt40(), r.getrandbits(32), fpcr, r.getrandbits(32), r.getrandbits(32)]
+    for _ in range(8): v += fx80()
+    return v
 tests = []
 for i in range(N):
     op = r.choice(ops)
@@ -61,30 +81,51 @@ for i in range(N):
         st[-6] = pc
         for k in (16, 17, 18): st[k] = pc + 2
 
-    # FAULT: アドレスレジスタを失敗の窓 ($BEEFxxxx バスエラー、$BEEDxxxx アドレスエラー) に向ける
+    # FAULT: アドレスレジスタを失敗の窓 ($BEEFxxxx バスエラー、$BEEDxxxx アドレスエラー、$BEEBxxxx 書き込みだけバスエラー) に向ける
     if r.random() < float(os.environ.get('FAULT', '0')):
         for k in r.sample(range(9, 16), r.randrange(1, 4)):
-            st[k] = (r.choice([0xBEEF, 0xBEED]) << 16) | (r.getrandbits(16) & ~1)
+            st[k] = (r.choice([0xBEEF, 0xBEED, 0xBEEB]) << 16) | (r.getrandbits(16) & ~1)
     if r.random() < float(os.environ.get('FAULTPC', '0')):
         st[-6] = pc = (r.choice([0xBEEF, 0xBEED]) << 16) | (r.getrandbits(16) & ~1)
     irq = r.randrange(1, 8) if r.random() < float(os.environ.get('IRQ', '0')) else 0
     vec = r.choice([0, 0, r.randrange(0, 256)])
     mmu = mmu_state()
+    if M40: mmu += m40_state()
     tests.append(' '.join('%x' % v for v in st) + ' %x %x ' % (irq, vec) + ' '.join('%x' % x for x in mmu) + ' %x ' % len(code) + ' '.join('%x' % w for w in code))
-inp = '\n'.join(tests) + '\n'
-a = subprocess.run([ORACLE], input=inp, capture_output=True, text=True).stdout.split('\n')
-b = subprocess.run([GOOSE], input=inp, capture_output=True, text=True).stdout.split('\n')
+def run(binary, lines, args=[]):
+    """1 行ずつ結果を返す。500 行ずつ流し、時間内に終わらなければ半分に分けて、止まる行を None にする
+    (68040 の Musashi は unnormal の割り算・平方根で終わらないことがある。例外のあとに続けて動かす命令でも起きる)。"""
+    out = [None] * len(lines)
+    def go(lo, hi):
+        if lo >= hi: return
+        try:
+            res = subprocess.run([binary] + args, input='\n'.join(lines[lo:hi]) + '\n', capture_output=True, text=True,
+                                 timeout=max(10, (hi - lo) * 0.05)).stdout.split('\n')
+            for i in range(hi - lo): out[lo + i] = res[i] if i < len(res) else ''
+        except subprocess.TimeoutExpired:
+            if hi - lo == 1: return
+            mid = (lo + hi) // 2; go(lo, mid); go(mid, hi)
+    for s0 in range(0, len(lines), 500): go(s0, min(len(lines), s0 + 500))
+    return out
+a = run(ORACLE, tests)
+keep = [i for i in range(len(tests)) if a[i] is not None]
+hang = len(tests) - len(keep)
+tests = [tests[i] for i in keep]; a = [a[i] for i in keep]
+b = run(GOOSE, tests, ['--m40'] if M40 else [])
+b = [x if x is not None else 'HANG' for x in b]
 FIELDS = ['d0','d1','d2','d3','d4','d5','d6','d7','a0','a1','a2','a3','a4','a5','a6','a7','usp','isp','msp','sr','pc','vbr','sfc','dfc','cacr','caar','cyc','nw','tc','crpl','crpa','srpl','srpa','tt0','tt1','mmusr','pmmu']
+if M40:
+    FIELDS += ['urp','srp','itt0','itt1','dtt0','dtt1','mmusr40','fpcr','fpsr','fpiar'] + ['fp%d%s' % (i, x) for i in range(8) for x in ('e', 'h', 'l')]
 bad = {}
 for i, t in enumerate(tests):
     if a[i] == b[i]: continue
     if a[i] == 'skip': continue
-    op = int(t.split()[38], 16)
+    op = int(t.split()[38 + (34 if M40 else 0)], 16)
     n = names[op]
     fa, fb = a[i].split(), b[i].split()
     diff = [FIELDS[k] if k < len(FIELDS) else 'mem' for k in range(max(len(fa), len(fb))) if k >= len(fa) or k >= len(fb) or fa[k] != fb[k]]
     bad.setdefault(n, []).append((t, a[i], b[i], diff))
-print('tests', N, 'mismatch', sum(len(v) for v in bad.values()), 'handlers', len(bad))
+print('tests', len(tests), 'oracle-hang', hang, 'mismatch', sum(len(v) for v in bad.values()), 'handlers', len(bad))
 for n, lst in sorted(bad.items(), key=lambda kv: -len(kv[1]))[:int(os.environ.get('SHOW', '25'))]:
     t, x, y, d = lst[0]
     print('%-22s %4d  diff=%s' % (n, len(lst), ','.join(sorted(set(d), key=d.index))[:60]))

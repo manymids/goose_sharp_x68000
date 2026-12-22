@@ -9,7 +9,7 @@ struct TestBus {
     wk: u32[8192] = [0; 8192], wv: u8[8192] = [0; 8192], wu: bool[8192] = [false; 8192],
     worder: u32[8192] = [0; 8192],
     nw: i32 = 0,
-    // 照合用の失敗の窓: $BEEFxxxx はバスエラー、$BEEDxxxx はアドレスエラー。
+    // 照合用の失敗の窓: $BEEFxxxx はバスエラー、$BEEDxxxx はアドレスエラー、$BEEBxxxx は書き込みだけバスエラー。
     fault: i32 = 0,          // 0 なし、1 バスエラー、2 アドレスエラー
     faddr: u32 = 0,
     fwrite: bool = false,
@@ -39,8 +39,9 @@ fn put_code(m: M68kMMU&, a: u32, v: u32) {
 fn tb_fault(m: M68kMMU&, a: u32, write: bool) -> bool {
     if m.fault != 0 { return true; }
     let k = a >> 16;
-    if k != 0xBEEF && k != 0xBEED { return false; }
-    m.fault = if k == 0xBEEF { 1 } else { 2 };
+    if k == 0xBEEB && !write { return false; }   // $BEEBxxxx は書き込みだけバスエラー
+    if k != 0xBEEF && k != 0xBEED && k != 0xBEEB { return false; }
+    m.fault = if k == 0xBEED { 2 } else { 1 };
     m.faddr = a & 0xFFFFFF;
     m.fwrite = write;
     return true;

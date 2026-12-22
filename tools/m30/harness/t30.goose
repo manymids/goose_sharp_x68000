@@ -1,4 +1,5 @@
 // 1 行に 1 つの試験: 状態を読み、1 命令だけ実行して、結果を Musashi の照合プログラムと同じ形で書く。
+// 引数に --m40 を付けると 68040 として動かし、行には 68040 の MMU と FPU のレジスタも入る。
 import std;
 import os;
 import .m30_bus;
@@ -40,6 +41,10 @@ fn parse_line(line: const u8[:], v: u32[>..]&) {
 
 fn main() {
     m30::init_tables();
+    var m40 = false;
+    for a in args() { if a == "--m40" { m40 = true; } }
+    m30::select_cpu(m40);
+    let X: i64 = if m40 { 34 } else { 0 };
     var input: u8[>..] = [];
     read_stdin(input);
     var out: u8[>..] = [];
@@ -50,7 +55,7 @@ fn main() {
         start = i + 1;
         var v: u32[>..] = [];
         parse_line(line, v);
-        if v.len < 38 { continue; }
+        if v.len < 38 + X { continue; }
         let m .= g_bus;
         m.seed = v[0];
         for k in 8192 { m.cu[k] = false; m.wu[k] = false; }
@@ -59,12 +64,12 @@ fn main() {
         let pc = v[20];
         let irq: i32 = v[26] as! i32;
         let vec: i32 = v[27] as! i32;
-        let ncode: i64 = v[37];
+        let ncode: i64 = v[37 + X];
         for k in ncode {
-            if 38 + k >= v.len { break; }
+            if 38 + X + k >= v.len { break; }
             let a = pc + ((2 * k) as! u32);
-            m30::put_code(m, a, v[38 + k] >> 8);
-            m30::put_code(m, a + 1, v[38 + k]);
+            m30::put_code(m, a, v[38 + X + k] >> 8);
+            m30::put_code(m, a + 1, v[38 + X + k]);
         }
         let c .= g_c;
         c = Cpu30 {};
@@ -79,6 +84,15 @@ fn main() {
         p.tc = v[28]; p.crp_limit = v[29]; p.crp_aptr = v[30]; p.srp_limit = v[31]; p.srp_aptr = v[32];
         p.tt0 = v[33]; p.tt1 = v[34]; p.mmusr = v[35]; p.enabled = v[36] != 0;
         c.vbr = v[21]; c.sfc = v[22] & 7; c.dfc = v[23] & 7; c.cacr = v[24]; c.caar = v[25];
+        if m40 {
+            p.urp = v[37]; p.srp40 = v[38]; p.itt0 = v[39]; p.itt1 = v[40]; p.dtt0 = v[41]; p.dtt1 = v[42]; p.mmusr40 = v[43];
+            c.fpcr = v[44]; c.fpsr = v[45]; c.fpiar = v[46];
+            c.fp_round = (c.fpcr >> 4) & 3;   // 試験ごとに FPCR から決める (照合プログラムと同じ)
+            for k in 8 {
+                c.fp_hi[k] = v[47 + 3 * k] & 0xFFFF;
+                c.fp_lo[k] = ((v[48 + 3 * k] as u64) << 32) | v[49 + 3 * k];
+            }
+        }
         // Musashi の m68k_execute(1) と同じ: 割り込みを見てから、使ったサイクルが 1 を超えるまで命令を続ける。
         // 割り込みは受け付けた時点で取り下げる (試験の照合プログラムの int ack と同じ)。
         var rem: i32 = 1;
@@ -122,6 +136,14 @@ fn main() {
         let q .= m30::g_pm;
         for x in [q.tc, q.crp_limit, q.crp_aptr, q.srp_limit, q.srp_aptr, q.tt0, q.tt1, q.mmusr & 0xFFFF] { out.push(32); hex(x, out); }
         out.push(32); out.push(if q.enabled { 49 } else { 48 });
+        if m40 {
+            for x in [q.urp, q.srp40, q.itt0, q.itt1, q.dtt0, q.dtt1, q.mmusr40, c.fpcr, c.fpsr, c.fpiar] { out.push(32); hex(x, out); }
+            for k in 8 {
+                out.push(32); hex(c.fp_hi[k], out);
+                out.push(32); hex((c.fp_lo[k] >> 32) as! u32, out);
+                out.push(32); hex((c.fp_lo[k] & 0xFFFFFFFF) as! u32, out);
+            }
+        }
         // 書いた番地を小さい順に
         var addrs: u32[>..] = [];
         for k in m.nw { addrs.push(m.worder[k]); }

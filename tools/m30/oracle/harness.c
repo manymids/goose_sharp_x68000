@@ -1,4 +1,5 @@
-/* Musashi 68030 single-step oracle: one test per input line. */
+/* Musashi 68030 / 68040 single-step oracle: one test per input line.
+ * Built with -DM40 the CPU is a 68040 and each line carries the 040 MMU and FPU registers too. */
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
@@ -23,13 +24,15 @@ static uint32_t fill(uint32_t a) {
     x ^= x >> 15; x *= 0x85EBCA77u; x ^= x >> 13; x *= 0xC2B2AE3Du; x ^= x >> 16;
     return x & 0xFF;
 }
-/* 照合用の失敗の窓: $BEEFxxxx はバスエラー、$BEEDxxxx はアドレスエラー (arcl のメモリ層と同じ知らせ方)。 */
+/* 照合用の失敗の窓: $BEEFxxxx はバスエラー、$BEEDxxxx はアドレスエラー (arcl のメモリ層と同じ知らせ方)。
+ * $BEEBxxxx は書き込みだけバスエラー (読み書きを両方する命令で、読んだあとに失敗させる)。 */
 /* Musashi はダブルバスフォルトで止まったあとも同じ命令を回り続けるので、1 つの試験で 4 回を超えて
  * 失敗したらその試験を捨てる (結果の行は skip)。 */
 static jmp_buf g_skip; static int g_faults;
 static void fault_check(uint32_t a, unsigned mode) {
-    if (((a >> 16) == 0xBEEF || (a >> 16) == 0xBEED) && ++g_faults > 4) longjmp(g_skip, 1);
-    if ((a >> 16) == 0xBEEF) px68k_cpu_pulse_bus_error_from_mem_mode(a & 0xffffff, mode);
+    int wfault = (a >> 16) == 0xBEEB && mode == MODE_WRITE;
+    if (((a >> 16) == 0xBEEF || (a >> 16) == 0xBEED || wfault) && ++g_faults > 4) longjmp(g_skip, 1);
+    if ((a >> 16) == 0xBEEF || wfault) px68k_cpu_pulse_bus_error_from_mem_mode(a & 0xffffff, mode);
     if ((a >> 16) == 0xBEED) px68k_cpu_pulse_address_error_from_mem_mode(a & 0xffffff, mode);
 }
 static uint32_t rd(uint32_t a) {
@@ -59,16 +62,26 @@ static int cmpu(const void *x, const void *y) { uint32_t a = *(const uint32_t *)
 int main(void) {
     static char line[1 << 16];
     m68k_init();
+#ifdef M40
+    m68k_set_cpu_type(M68K_CPU_TYPE_68040);
+#else
     m68k_set_cpu_type(M68K_CPU_TYPE_68030);
+#endif
     while (fgets(line, sizeof line, stdin)) {
         uint32_t v[256]; int n = 0; char *p = line, *e;
         while (n < 256) { unsigned long x = strtoul(p, &e, 16); if (e == p) break; v[n++] = (uint32_t)x; p = e; }
         if (n < 38) continue;
         memset(cu, 0, sizeof cu); memset(wu, 0, sizeof wu); nw = 0;
         seed = v[0];
-        uint32_t pc = v[20]; int irq = v[26]; g_vec = v[27]; int ncode = v[37];
-        for (int i = 0; i < ncode && 38 + i < n; i++) {
-            uint32_t a = pc + 2 * i, w = v[38 + i];
+#ifdef M40
+        const int X = 34; /* 040: URP SRP ITT0 ITT1 DTT0 DTT1 MMUSR FPCR FPSR FPIAR, FP0-7 (exp hi lo) */
+#else
+        const int X = 0;
+#endif
+        uint32_t pc = v[20]; int irq = v[26]; g_vec = v[27]; int ncode = v[37 + X];
+        if (n < 38 + X) continue;
+        for (int i = 0; i < ncode && 38 + X + i < n; i++) {
+            uint32_t a = pc + 2 * i, w = v[38 + X + i];
             int h = find(ck, cu, a); cu[h] = 1; ck[h] = a; cv[h] = w >> 8;
             h = find(ck, cu, a + 1); cu[h] = 1; ck[h] = a + 1; cv[h] = w & 0xFF;
         }
@@ -90,7 +103,16 @@ int main(void) {
         m68ki_cpu.mmu_tc = v[28]; m68ki_cpu.mmu_crp_limit = v[29]; m68ki_cpu.mmu_crp_aptr = v[30];
         m68ki_cpu.mmu_srp_limit = v[31]; m68ki_cpu.mmu_srp_aptr = v[32]; m68ki_cpu.mmu030_tt0 = v[33];
         m68ki_cpu.mmu030_tt1 = v[34]; m68ki_cpu.mmu_sr = v[35]; m68ki_cpu.pmmu_enabled = v[36] != 0;
+#ifdef M40
+        m68ki_cpu.mmu_urp_aptr = v[37]; m68ki_cpu.mmu_srp040_aptr = v[38]; m68ki_cpu.mmu_itt0 = v[39]; m68ki_cpu.mmu_itt1 = v[40];
+        m68ki_cpu.mmu_dtt0 = v[41]; m68ki_cpu.mmu_dtt1 = v[42]; m68ki_cpu.mmu_sr_040 = v[43];
+        m68ki_cpu.fpcr = v[44]; m68ki_cpu.fpsr = v[45]; m68ki_cpu.fpiar = v[46];
+        /* softfloat の丸めの向きは大域の変数。試験ごとに FPCR から決める (Musashi は FMOVE で FPCR を書いたときだけ変える) */
+        float_rounding_mode = (v[44] >> 4) & 3;
+        for (int i = 0; i < 8; i++) { m68ki_cpu.fpr[i].high = (uint16_t)v[47 + 3 * i]; m68ki_cpu.fpr[i].low = ((uint64_t)v[48 + 3 * i] << 32) | v[49 + 3 * i]; }
+#endif
         m68k_set_irq(irq);
+        m68ki_cpu.ir = 0; /* 前の試験の IR を持ち越さない (命令の読み込みが失敗したときのフレームに出る) */
         g_faults = 0;
         if (setjmp(g_skip)) { printf("skip\n"); fflush(stdout); continue; }
         int cyc = m68k_execute(1);
@@ -101,6 +123,11 @@ int main(void) {
                m68k_get_reg(NULL, M68K_REG_CACR), m68k_get_reg(NULL, M68K_REG_CAAR), cyc, nw);
         printf(" %x %x %x %x %x %x %x %x %d", m68ki_cpu.mmu_tc, m68ki_cpu.mmu_crp_limit, m68ki_cpu.mmu_crp_aptr, m68ki_cpu.mmu_srp_limit,
                m68ki_cpu.mmu_srp_aptr, m68ki_cpu.mmu030_tt0, m68ki_cpu.mmu030_tt1, m68ki_cpu.mmu_sr & 0xffff, m68ki_cpu.pmmu_enabled ? 1 : 0);
+#ifdef M40
+        printf(" %x %x %x %x %x %x %x %x %x %x", m68ki_cpu.mmu_urp_aptr, m68ki_cpu.mmu_srp040_aptr, m68ki_cpu.mmu_itt0, m68ki_cpu.mmu_itt1,
+               m68ki_cpu.mmu_dtt0, m68ki_cpu.mmu_dtt1, m68ki_cpu.mmu_sr_040, m68ki_cpu.fpcr, m68ki_cpu.fpsr, m68ki_cpu.fpiar);
+        for (int i = 0; i < 8; i++) printf(" %x %x %x", m68ki_cpu.fpr[i].high & 0xffff, (uint32_t)(m68ki_cpu.fpr[i].low >> 32), (uint32_t)m68ki_cpu.fpr[i].low);
+#endif
         qsort(worder, nw, sizeof worder[0], cmpu);
         for (int i = 0; i < nw; i++) printf(" %x:%x", worder[i], wv[find(wk, wu, worder[i])]);
         printf("\n");

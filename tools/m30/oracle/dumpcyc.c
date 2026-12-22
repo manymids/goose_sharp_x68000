@@ -21,6 +21,8 @@ int main(int argc, char **argv) {
     void *ill = m68ki_instruction_jump_table[0x4afc];
     FILE *f = fopen("cyc030.bin", "wb");
     fwrite(m68ki_cycles[3], 1, 0x10000, f); fclose(f);
+    f = fopen("cyc040.bin", "wb");   /* 68040 (--cpu 68040)。命令の表は 68030 と同じ */
+    fwrite(m68ki_cycles[4], 1, 0x10000, f); fclose(f);
     f = fopen("illegal030.bin", "wb");
     for (int i = 0; i < 0x10000; i++) { unsigned char b = m68ki_instruction_jump_table[i] == ill; fwrite(&b,1,1,f); }
     fclose(f);

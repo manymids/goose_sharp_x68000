@@ -18,8 +18,11 @@ for p in harness dumpjt dumpcyc; do
   gcc -no-pie -o $p $p.o m68kcpu.o m68kops.o softfloat.o fline.o -lm
 done
 mv harness m30
+# 68040 (--cpu 68040) の照合用
+gcc $CF -DM40 -c "$HERE/harness.c" -o harness40.o
+gcc -no-pie -o m40 harness40.o m68kcpu.o m68kops.o softfloat.o fline.o -lm
 ./dumpcyc > /dev/null
 ./dumpjt > jt.txt
 nm dumpjt | grep ' m68k_op_' > syms.txt
 python3 "$HERE/opmap.py" jt.txt syms.txt > opmap.txt
-echo "作成: $OUT/m30 $OUT/opmap.txt $OUT/cyc030.bin"
+echo "作成: $OUT/m30 $OUT/m40 $OUT/opmap.txt $OUT/cyc030.bin $OUT/cyc040.bin"
