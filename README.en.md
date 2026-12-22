@@ -87,6 +87,7 @@ You can also specify an alternate BIOS directory or a boot disk directly.
 | View → 1x / 2x Scale | Window display scale |
 | View → Initial Screen | Initial display size setting, 768×512 / 512×512 |
 | Clock | Change the CPU clock |
+| CPU → 68000 / 68030 / 68040 | Pick the machine: X68000 (68000), X68030 (68030), or the X68030 with a 68040 and its FPU. Switching is like turning the power off and on: the machine resets and runs again (see [CPU menu](#cpu-menu-windows)) |
 | Esc / Alt+F4 | Quit the GUI |
 
 The actual on-screen resolution can change after boot depending on the guest's CRTC settings. Initial Screen only controls the initial display size; it does not lock the guest's video mode.
@@ -94,6 +95,18 @@ The actual on-screen resolution can change after boot depending on the guest's C
 In addition to keyboard input, the arrow keys plus `Z` / `X` and Space / Enter are mapped to port 1 joypad input.
 
 The mouse becomes the X68000 mouse (on the SCC) once captured: middle-click in the window, or choose Mouse > Capture Mouse. While captured the cursor is hidden and the left and right buttons reach the machine. Middle-click again, or move the focus away from the window, to release it. The Mouse menu sets the speed: Slow (1/4), Normal (1/2, the default) or Fast (1/1). The SCC handles the mouse only; RS-232C is not supported.
+
+### CPU menu (Windows)
+
+The CPU menu offers the same three machines as `--cpu`. Without `iplrom30.dat` (128 KB) and `rom30.dat` in the BIOS folder, 68030 and 68040 are grey and can't be picked. While ARCL (`--mcp`) has a window open, all three are grey.
+
+Switching is treated like turning the power off and on.
+
+- The current machine's SRAM is written back, the IPL ROM, SRAM (`sram.dat` for the X68000, `sram030.dat` for the X68030) and ROM30 of the picked machine are loaded, and the machine resets and runs again. A running program does not carry on.
+- The clock goes back to the `--cpu` default (10 MHz for the X68000, 25 MHz for the X68030). The Clock menu can change it afterwards.
+- Floppies and the HDD stay inserted. The X68000's SASI takes images up to 40 MB, so a larger HDD image is ejected, with a warning, when switching to the X68000.
+- If the emulator was started with `--ext-mem`, the expansion RAM is there only while the machine is an X68030.
+- The pick is saved as `cpu` in the INI file, and the next window launch without `--cpu` starts that machine. If the X68030 ROMs are gone by then, it starts the X68000.
 
 ## Save states (State menu)
 
@@ -103,13 +116,13 @@ The State menu's Save Slot 1-3 writes the machine state to `state1.x68s` .. `sta
 
 By default, the GUI reads `arcl_windows_x68k_goose.ini` from the current directory. Settings are saved when you change the clock, display, or disks from the menu, and on normal exit.
 
-The saved items are the BIOS directory, the FD0/FD1/HDD selections, the clock speed, the scale, the initial display width, and the run-ahead frame count. Ejecting a disk is also saved. If a disk has been moved or deleted and can no longer be loaded, the emulator warns and starts without that media.
+The saved items are the BIOS directory, the FD0/FD1/HDD selections, the clock speed, the scale, the initial display width, the run-ahead frame count, and the machine picked in the CPU menu. Ejecting a disk is also saved. If a disk has been moved or deleted and can no longer be loaded, the emulator warns and starts without that media.
 
 For the regular GUI, the priority order is **explicit launch arguments → saved GUI settings → defaults**.
 
 - Specifying a disk as an argument ignores all saved media and boots with only that disk.
 - `--no-disk` ignores all saved media and boots with nothing inserted.
-- `--clock` / `--system-dir` / `--scale` / `--mode` / `--run-ahead` each take priority over the corresponding saved value.
+- `--clock` / `--system-dir` / `--scale` / `--mode` / `--run-ahead` / `--cpu` each take priority over the corresponding saved value. Launching with `--cpu` does not change `cpu` in the INI file.
 - The settings last used in the regular GUI are saved for the next GUI launch.
 - **ARCL (`--mcp`) and headless mode (`--no-window`) neither read nor write GUI settings.** Launch arguments and ARCL operations take priority and are not affected by whatever clock or disk was last used in the GUI.
 
@@ -121,6 +134,8 @@ version=1
 clock_mhz=10
 scale=1
 screen_width=768
+run_ahead=0
+cpu=68000
 bios_dir=.\keropi
 fd0=
 fd1=
@@ -187,7 +202,7 @@ The same writes, elapsed time and mixing were fed to arcl's C code (fmgen's YMF2
 With `--cpu 68030` the emulator starts as an X68030. The CPU is the 68030 integer unit and PMMU, matched instruction by instruction against the Musashi build (MAME version, 68030 mode) that arcl_windows_x68k uses for the X68030 (the comparison tools are in [tools/m30/](tools/m30/README.md)).
 
 - **ROMs:** the IPL ROM is `iplrom30.dat` (`iplrom.dat` if it is missing). `$FC0000`-`$FDFFFF` holds `rom30.dat` (its first 8 KB is the internal SCSI ROM); when that ROM is missing from it, `scsiinrom.dat` is laid over the start. With neither, the IPL ROM is mirrored there. `$FA0000`-`$FAFFFF` mirrors the IPL ROM from `$FF0000`. As in arcl, the machine type `$DC` is written at `$FFFFFF` of the loaded IPL ROM and the main RAM size at `$FF09F8`. The SRAM file is `sram030.dat`.
-- **Clock:** 25 MHz unless `--clock` is given. arcl defaults to 10 MHz, so pass `--clock 10` to compare the two under the same conditions.
+- **Clock:** 25 MHz when launched with `--cpu 68030` and no `--clock` (when the X68030 comes from `cpu` in the INI file, the INI clock is used). arcl defaults to 10 MHz, so pass `--clock 10` to compare the two under the same conditions.
 - **Expansion RAM:** `--ext-mem` adds 16 MB at `$01000000` (TS-6BE16). Only then are addresses decoded with 32 bits; outside the expansion RAM they wrap to 24 bits.
 - **Bus:** as in arcl, only addresses below `$C00000` past the main RAM size give a bus error. TVRAM stays closed until bits 4-7 of CRTC R21 are set: reads give 0 and writes are dropped, except during the IPL's text setup, where the access is an address error. `$E8E00B` reads `$DC`.
 - **Internal SCSI:** the SPC (MB89352) at `$E96020`-`$E9603F` is ported from arcl's `spc030.c`. The HDD image is a disk with 512-byte sectors at SCSI ID 0; selecting any other ID times out. It interrupts at level 1 with vector `$6C` and uses DMAC channel 1. There is no SASI at `$E96000`-`$E9601F`.
@@ -428,7 +443,7 @@ The Linux window (SDL2) has no menus. For now, these keys and dropping a file st
 | Esc / closing the window | Quit |
 | Dropping a disk image on the window | Insert it into FD0 and reset (`.hdf` / `.hds` go to the HDD) |
 
-FD1, the clock, the initial screen, run-ahead, the state slots and the mouse speed can't be changed from the Linux window. Set them with launch arguments (`--clock`, `--mode`, `--run-ahead` and so on) or in the INI file. Keys are mapped to the X68000 keys by their position on a Japanese keyboard.
+FD1, the clock, the CPU, the initial screen, run-ahead, the state slots and the mouse speed can't be changed from the Linux window. Set them with launch arguments (`--clock`, `--cpu`, `--mode`, `--run-ahead` and so on) or in the INI file (`cpu=68030` and so on for the CPU). Keys are mapped to the X68000 keys by their position on a Japanese keyboard.
 
 A build that never opens a window (ARCL and `--no-window` only) needs no SDL2. Replace the line `c_libs_linux = ["SDL2"];` in `src/main.build` with `c_defines_linux = ["X68K_NO_SDL"];` and build. The unit tests are built this way, so they run without SDL2.
 
