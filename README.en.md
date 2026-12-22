@@ -140,10 +140,17 @@ To reset to defaults, quit the application and move the INI file aside under a d
 | Floppy | FD0/FD1, raw `.2HD` / `.xdf`, DIM, D88. `.img` / `.bin` can also be selected as raw images |
 | HDD | SASI, `.hdf` / `.hds`, up to 40 MiB. `.img` can also be selected from the GUI's HDD menu |
 | Audio | YM2151 / ADPCM mixing, Win32 waveOut (Windows) / SDL2 (Linux) output |
-| Screenshots | BMP output |
+| Screenshots | BMP / PNG output |
 | Save states | In-process regular slots, named snapshots, and rewind |
+| Extensions (arcl_windows_x68k compatible) | Sylvia (native sprites, `$EB7000`) |
 
 For disk arguments on the command line, `.hdf` / `.hds` are treated as an HDD, and everything else as a floppy. Writes the guest performs to a disk are kept in memory and are not written back to the original image file. GUI settings only remember the media selection; the file itself is re-read from disk the next time the emulator starts.
+
+## Sylvia (native sprites)
+
+This is the same device as arcl_windows_x68k's native sprites at `$EB7000`-`$EB7FFF`. A game copies RGB565 pictures from RAM into slots (256 of them, each up to 512x512) and queues them with a position, scale (8.8), rotation, flips, alpha and a blend mode (normal, add, subtract, multiply). At the end of each frame the queue is drawn in Z order over the whole screen. Once the game uses CONTROL `$40` (PRESENT), the last presented frame is drawn until the next one. The register layout is summarised at the top of [src/x68k_sylvia.goose](src/x68k_sylvia.goose). The slots and queues are part of a saved state.
+
+It was checked pixel by pixel against arcl_windows_x68k's C code given the same register writes (rotation, scaling, flips, alpha, blending, PRESENT and STATUS reads included). There is one difference. When the game itself writes `$20` (draw the queue) to CONTROL, the queue at that moment is kept and drawn at the end of the frame, so replacing or deleting a picture later in the same frame changes what is drawn. arcl (px68k) draws it at once, and whether it stays depends on which scan lines are redrawn afterwards.
 
 ## ARCL MCP
 
@@ -374,6 +381,7 @@ goose build src/test_core.goose -o ./test_core
 | [src/x68k_emu.goose](src/x68k_emu.goose) | Frame progression and shared reset logic |
 | [src/x68k_state.goose](src/x68k_state.goose) | Shared save logic for regular saves, snapshots, and rewind, including the copies of RAM and the disk images |
 | [src/x68k_session.goose](src/x68k_session.goose) / [src/x68k_input.goose](src/x68k_input.goose) | Shared execution control and input handling across frontends |
+| [src/x68k_sylvia.goose](src/x68k_sylvia.goose) | Sylvia (native sprites, `$EB7000`) |
 | [src/x68k_break.goose](src/x68k_break.goose) | The breakpoint and watchpoint table |
 | [src/mcp_server.goose](src/mcp_server.goose) / [src/mcp_args.goose](src/mcp_args.goose) | JSON-RPC parsing, exposed tools, responses / reading tool arguments |
 | [src/x68k_config.goose](src/x68k_config.goose) | GUI INI handling. Independent of machine save states |
@@ -385,14 +393,14 @@ In the original development tree, release/debug CPU, device, save, lifecycle-man
 
 **This public-distribution layout does not include `test_*.goose`, the corresponding test `.build` files, `tools/architecture/`, or the development `ARCHITECTURE_*.md` files.** The verification described above was performed in the original development tree; it does not mean the same automated tests can be re-run from this folder alone.
 
-A unit test of the core that needs neither BIOS nor disk images is included as [src/test_core.goose](src/test_core.goose). It checks CPU flag computation and instruction execution, exceptions, the key map used for typing, the FDC command tables, DMAC registers the RTC calendar arithmetic and the disassembler's output.
+A unit test of the core that needs neither BIOS nor disk images is included as [src/test_core.goose](src/test_core.goose). It checks CPU flag computation and instruction execution, exceptions, the key map used for typing, the FDC command tables, DMAC registers the RTC calendar arithmetic, the disassembler's output, breakpoints, and Sylvia's drawing and state round trip.
 
 ```powershell
 goose build .\src\test_core.goose -o .\test_core.exe
 .\test_core.exe
 ```
 
-It prints `471 / 471 checks passed` when everything passes, and reports each failure and exits with status 1 otherwise. Building with `--debug` also enables the overflow and range checks.
+It prints `496 / 496 checks passed` when everything passes, and reports each failure and exits with status 1 otherwise. Building with `--debug` also enables the overflow and range checks.
 
 ## Troubleshooting and known limitations
 

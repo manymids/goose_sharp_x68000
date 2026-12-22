@@ -25,6 +25,7 @@ import .x68k_ahead;
 import .x68k_scc;
 import .x68k_bridge;
 import .x68k_break;
+import .x68k_sylvia;
 
 var g_checks = 0;
 var g_failures = 0;
@@ -1237,6 +1238,59 @@ fn test_breakpoints() {
     g_break_hit = BreakHit {};
 }
 
+// Sylvia: CPU のバス経由で作成・転送・描画し、フレーム末の描画とステートの往復を確かめる
+fn test_sylvia() {
+    fresh();
+    syl::reset();
+    // 4x2 の絵: 赤、透明 (0x0001)、緑、青 / 白 x4
+    let pix: u16[8] = [0xF800, 0x0001, 0x07E0, 0x001F, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF];
+    for i in 8 { g_mmu.write16(0x5000 + (i as u32) * 2, pix[i]); }
+    g_mmu.write8(0xEB7002, 9);                       // SPRITE_ID
+    g_mmu.write32(0xEB701C, 0x00040002);              // 4 x 2
+    g_mmu.write16(0xEB7020, 0x0001);                  // 透明色
+    g_mmu.write8(0xEB7000, 0x01);
+    check("sylvia: create sets STATUS bit0", g_mmu.read8(0xEB702C) == 1);
+    check("sylvia: control bits clear themselves", g_mmu.read8(0xEB7000) == 0);
+    g_mmu.write32(0xEB7018, 0x00500000);              // DATA_ADDR は 24 bit ($005000)
+    g_mmu.write8(0xEB7000, 0x04);
+    g_mmu.write32(0xEB7004, 0x00030001);              // x 3, y 1
+    g_mmu.write8(0xEB7012, 0x04);                     // 描く
+    g_mmu.write8(0xEB7014, 0xFF);
+    g_mmu.write8(0xEB7000, 0x08);
+    var fb: u32[64] = [0xFF000000; 64];               // 8 x 8
+    syl::flush(fb[..], 8, 8);
+    check_eq("sylvia: red widens to full red", fb[1 * 8 + 3], 0xFFFF0000);
+    check_eq("sylvia: green widens to full green", fb[1 * 8 + 5], 0xFF00FF00);
+    check_eq("sylvia: blue widens to full blue", fb[1 * 8 + 6], 0xFF0000FF);
+    check_eq("sylvia: white on the second row", fb[2 * 8 + 3], 0xFFFFFFFF);
+    check("sylvia: the transparent key is skipped", fb[1 * 8 + 4] == 0xFF000000);
+    fb = [0xFF000000; 64];
+    syl::flush(fb[..], 8, 8);
+    check("sylvia: without PRESENT the queue empties at the flush", fb[1 * 8 + 3] == 0xFF000000);
+    // 加算合成、半透明
+    g_mmu.write8(0xEB7014, 0x80);
+    g_mmu.write8(0xEB702A, 1);
+    g_mmu.write8(0xEB7000, 0x08);
+    g_mmu.write8(0xEB7000, 0x40);                     // 確定
+    fb = [0xFF102030; 64];
+    syl::flush(fb[..], 8, 8);
+    let once = fb[1 * 8 + 3];
+    check("sylvia: additive blend at half alpha", once != 0xFF102030 && once != 0xFFFF0000);
+    fb = [0xFF102030; 64];
+    syl::flush(fb[..], 8, 8);
+    check("sylvia: the presented frame is drawn again", fb[1 * 8 + 3] == once);
+    var saved: u8[>..] = [];
+    syl::save_into(saved);
+    g_mmu.write8(0xEB7000, 0x10);
+    check("sylvia: clear all drops the slot", g_mmu.read8(0xEB702C) == 0 && !syl::in_use());
+    check("sylvia: a damaged state is refused", !syl::load_from(saved[..saved.len - 1], false));
+    check("sylvia: the state loads back", syl::load_from(saved[..], true));
+    fb = [0xFF102030; 64];
+    syl::flush(fb[..], 8, 8);
+    check("sylvia: the loaded state draws the same", fb[1 * 8 + 3] == once);
+    syl::reset();
+}
+
 fn main() {
     test_flag_helpers();
     test_conditions();
@@ -1266,6 +1320,7 @@ fn main() {
     test_config();
     test_ahead_pace();
     test_breakpoints();
+    test_sylvia();
     print(g_checks - g_failures, " / ", g_checks, " checks passed");
     if g_failures > 0 { exit(1); }
 }

@@ -14,6 +14,7 @@ import .x68k_ram;
 import .x68k_rom;
 import .x68k_disk;
 import .x68k_break;
+import .x68k_sylvia;
 namespace ahead;
 
 let ::AHEAD_MAX_VARIANTS = 8;
@@ -90,7 +91,7 @@ fn run(emu: X68kEmulator&, jobs: const Job[:], out: Result[>..]&) {
 // その画面を出してから元へ戻す。今押しているキーがそのまま続くと見なした未来を見せるので、
 // ゲームが入力を画面に出すまでの遅れがその分だけ縮んで見える。先読みの間の音は捨てる。
 // 戻すのは run_frame が変えうるものすべて: エミュレータの構造体、RAM、SRAM、ディスクの状態と
-// イメージ (イメージは書き込みの取り消し帳で戻す)。
+// イメージ (イメージは書き込みの取り消し帳で戻す)、Sylvia の状態。
 
 struct Saved {
     emu: X68kEmulator = X68kEmulator {},
@@ -100,6 +101,7 @@ struct Saved {
 }
 var g_saved = Saved {};
 var g_saved_ram: u8[>..] = [];
+var g_saved_syl: u8[>..] = [];
 
 fn save(emu: X68kEmulator&) {
     g_saved.emu = emu;
@@ -108,12 +110,15 @@ fn save(emu: X68kEmulator&) {
     g_saved.disk = g_disk;
     g_saved_ram.clear();
     g_saved_ram.append(g_x68k_ram[..x68k_ram_limit()]);
+    g_saved_syl.clear();
+    syl::save_into(g_saved_syl);
     disk::undo_begin();
 }
 
 fn restore(emu: X68kEmulator&) {
     disk::undo_rollback();
     copy_into(g_x68k_ram[..g_saved_ram.len], g_saved_ram[..]);
+    syl::load_from(g_saved_syl[..], true);
     g_disk = g_saved.disk;
     x68k_sram_set_write_enable(g_saved.sram_we);
     g_sram = g_saved.sram;

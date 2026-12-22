@@ -19,6 +19,7 @@ import .x68k_ram;
 import .x68k_rom;
 import .x68k_session_types;
 import .x68k_break;
+import .x68k_sylvia;
 namespace emu;
 
 
@@ -77,6 +78,7 @@ fn reset(emu: X68kEmulator&) {
     // 機械のリセットは資源を確保せず、ファイルを読み直さず、ビューも結び直さない。
     emu.cpu = M68kCPU {};
     emu.mmu.init();
+    syl::reset();
     x68k_sram_set_write_enable(0);
     c_machine_reset_devices();
     emu.mmu.fm.machine_reset();
@@ -441,6 +443,9 @@ fn run_frame(emu: X68kEmulator&) {
         vline += 1;
     }
     emu.mid_frame = false;
+
+    // フレーム末: Sylvia のスプライトを画面の最前面に重ねる (描いたときの画面の大きさで)
+    syl::flush(emu.ppu.fb[..], emu.ppu.screen_w, emu.ppu.screen_h);
 
     fast_clear(emu, is_31k);
     // フレーム末の CRTC 設定を画面サイズへ反映
