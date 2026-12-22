@@ -373,6 +373,7 @@ fn main() {
     g_machine030 = opt.machine030;
     g_m30_ext_on = opt.machine030 && opt.ext_mem;
     c_set_machine030(if opt.machine030 { 1 } else { 0 }); // IPL ROM と SRAM のファイル名
+    if opt.machine030 { g_hdd_limit = HDD_MAX_SCSI_BYTES; } // HDD は内蔵 SCSI の 512 バイトのセクタ
     if c_mem_set_ram_mb(opt.ram_mb) == 0 {
         write_stderr("failed to set RAM size\n");
         return;

@@ -136,6 +136,7 @@ fn reset030(emu: X68kEmulator&) {
     m30::bus_clear_fault(emu.mmu);
     emu.mmu.reset_overlay = false;
     emu.mmu.sysport_cputype = 0xDC; // 68030、25 MHz
+    emu.mmu.machine030 = true;
     m30::rom30_on_reset();
     var sp = emu.mmu.read32(0x00FF0000);
     var pc = emu.mmu.read32(0x00FF0004);
@@ -266,7 +267,8 @@ fn advance_clock(emu: X68kEmulator&, cycles: i32) {
 fn interrupt_waiting(emu: X68kEmulator&) -> bool {
     return emu.mmu.mfp.has_pending_int() || emu.mmu.dmac.int_pending || emu.mmu.dmac.adpcm_vec >= 0
         || (emu.mmu.ioc_int_stat & 0x80) != 0 || emu.mmu.sasi_irq || g_disk.media_pending || emu.mmu.scc.irq
-        || mcry::g_mcry.fm.irq; // Mercury Unit がないときは立たない
+        || mcry::g_mcry.fm.irq // Mercury Unit がないときは立たない
+        || emu.mmu.spc.irq_pending; // X68030 の内蔵 SCSI
 }
 
 // 要求の出ている割り込みを、CPU のマスクが許せば受け付ける。
@@ -334,7 +336,13 @@ fn take_interrupt(emu: X68kEmulator&) -> i32 {
             g_disk.media_pending = false;
             let vect = (emu.mmu.ioc_int_vect as i32) + 1;
             used += emu.cpu_interrupt(1, vect);
+            took_level1 = true;
         }
+    }
+    // X68030 の内蔵 SCSI (SPC)。レベル 1、ベクタは $6C 固定。
+    if !took_level1 && emu.mmu.spc.irq_pending && emu.int_mask_now() < SPC_IRQ_LEVEL {
+        emu.mmu.spc.irq_pending = false;
+        used += emu.cpu_interrupt(SPC_IRQ_LEVEL, SPC_IRQ_VECTOR);
     }
     return used;
 }

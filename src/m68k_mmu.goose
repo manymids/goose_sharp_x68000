@@ -15,6 +15,7 @@ import .x68k_break;
 import .x68k_sylvia;
 import .x68k_olivia;
 import .x68k_mercury;
+import .x68k_spc030;
 namespace mmu;
 
 let ::ADDR_MASK = 0x00FFFFFF; // 68000 のアドレスバスは 24 bit
@@ -64,6 +65,9 @@ struct M68kMMU {
     fdc: X68kFDC = X68kFDC {},
     dmac: X68kDMAC = X68kDMAC {},
     sasi: X68kSASI = X68kSASI {},
+    // X68030: SASI はなく、$E96020-$E9603F に内蔵 SCSI (SPC) がある。
+    machine030: bool = false,
+    spc: Spc030 = Spc030 {},
     pal: u8[1024] = [0; 1024],
     vcreg: u8[1024] = [0; 1024],
     sprite: u8[2048] = [0; 2048],
@@ -518,6 +522,14 @@ fn read_sysport(mmu: M68kMMU&, a: u32) -> u8 {
     return 0xFF;
 }
 
+// X68030 の $E96000-$E97FFF: $E96020-$E9603F が内蔵 SCSI。$E96000-$E9601F は SASI がないので
+// XEiJ と同じく 00, 00, FF, FF の並びを返す (arcl と同じ)。
+fn read_scsi030(mmu: M68kMMU&, a: u32) -> u8 {
+    if a >= 0xE96020 && a < 0xE96040 { return mmu.spc.read(a); }
+    if a < 0xE96020 { return if (a & 2) != 0 { 0xFF } else { 0 }; }
+    return 0;
+}
+
 fn io_read8(mmu: M68kMMU&, a: u32) -> u8 {
     match a >> 13 {
         // $E80400 未満は下位 6 ビットのミラー。$E80481 だけが操作ポート。
@@ -535,6 +547,7 @@ fn io_read8(mmu: M68kMMU&, a: u32) -> u8 {
         PAGE_ADPCM => { return if in_first_256(a) { mmu.adpcm.read(a) } else { 0 }; },
         PAGE_FDC => { return if in_first_256(a) { mmu.fdc.read((a & 0x07) as i32) } else { 0 }; },
         PAGE_SASI => {
+            if mmu.machine030 { return mmu.read_scsi030(a); }
             let v = mmu.sasi.read(a);
             mmu.sasi_note();
             return v;
@@ -619,7 +632,10 @@ fn peek8(mmu: M68kMMU&, addr: u32) -> u8 {
         return mmu.mfp.last_key;
     }
     if (a & 0xFFFF00) == 0xE94000 { return mmu.fdc.peek((a & 0x07) as i32); }
-    if (a & 0x00FFE000) == 0x00E96000 { return mmu.sasi.peek(a); }
+    if (a & 0x00FFE000) == 0x00E96000 {
+        if mmu.machine030 { return if a >= 0xE96020 && a < 0xE96040 { mmu.spc.peek(a) } else { mmu.read_scsi030(a) }; }
+        return mmu.sasi.peek(a);
+    }
     return mmu.read8(addr);
 }
 
@@ -825,6 +841,10 @@ fn io_write8(mmu: M68kMMU&, a: u32, val: u8) {
             }
         },
         PAGE_SASI => {
+            if mmu.machine030 {
+                if a >= 0xE96020 && a < 0xE96040 { mmu.spc.write(a, val); }
+                return;
+            }
             mmu.sasi.write(a, val);
             mmu.sasi_note();
         },

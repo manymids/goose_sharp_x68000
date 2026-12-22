@@ -138,7 +138,7 @@ To reset to defaults, quit the application and move the INI file aside under a d
 | Video | TVRAM/GVRAM, CRTC, palette, sprites, BG, plane compositing |
 | Peripherals | MFP, FDC, DMAC, SASI, RTC (RP5C15) |
 | Floppy | FD0/FD1, raw `.2HD` / `.xdf`, DIM, D88. `.img` / `.bin` can also be selected as raw images |
-| HDD | SASI, `.hdf` / `.hds`, up to 40 MiB. `.img` can also be selected from the GUI's HDD menu |
+| HDD | SASI, `.hdf` / `.hds`, up to 40 MiB. `.img` can also be selected from the GUI's HDD menu. On the X68030, internal SCSI ID 0, up to 1 GiB |
 | Audio | YM2151 / ADPCM mixing, Mercury Unit (with `--mercury`), Win32 waveOut (Windows) / SDL2 (Linux) output |
 | Screenshots | BMP / PNG output |
 | Save states | In-process regular slots, named snapshots, and rewind |
@@ -190,6 +190,7 @@ With `--cpu 68030` the emulator starts as an X68030. The CPU is the 68030 intege
 - **Clock:** 25 MHz unless `--clock` is given. arcl defaults to 10 MHz, so pass `--clock 10` to compare the two under the same conditions.
 - **Expansion RAM:** `--ext-mem` adds 16 MB at `$01000000` (TS-6BE16). Only then are addresses decoded with 32 bits; outside the expansion RAM they wrap to 24 bits.
 - **Bus:** as in arcl, only addresses below `$C00000` past the main RAM size give a bus error. TVRAM stays closed until bits 4-7 of CRTC R21 are set: reads give 0 and writes are dropped, except during the IPL's text setup, where the access is an address error. `$E8E00B` reads `$DC`.
+- **Internal SCSI:** the SPC (MB89352) at `$E96020`-`$E9603F` is ported from arcl's `spc030.c`. The HDD image is a disk with 512-byte sectors at SCSI ID 0; selecting any other ID times out. It interrupts at level 1 with vector `$6C` and uses DMAC channel 1. There is no SASI at `$E96000`-`$E9601F`.
 - **FPU:** none. As in arcl, FPU (cpid 1) instructions are skipped without effect.
 - **State:** the 68030 and PMMU state and the expansion RAM are part of saved states and of run-ahead. A state saved on a different machine (68000 / X68030) or with a different expansion RAM setting is refused.
 - **Debugger:** `arcl_registers` and the other tools show the registers in the 68000's form (SSP is whichever of ISP and MSP is in use). The disassembler is the 68000 one.
@@ -199,6 +200,8 @@ The differences from arcl:
 - Word and long accesses at odd addresses are split into bytes, as on the real machine. arcl returns 0 for such reads and drops such writes.
 - Writes to ROM are dropped. arcl changes the ROM contents.
 - arcl delays an MFP interrupt when the handler its vector points to is not ready yet; that workaround is not ported.
+- SCSI writes go to the image every 512 bytes. arcl writes everything once the whole transfer has arrived, so only a write that is cut short ends differently. A write past the end of the image is a write error (arcl grows the image file).
+- The only SCSI HDD is ID 0. arcl can put images on IDs 0-7.
 
 ## ARCL MCP
 
@@ -446,14 +449,14 @@ In the original development tree, release/debug CPU, device, save, lifecycle-man
 
 **This public-distribution layout does not include `test_*.goose`, the corresponding test `.build` files, `tools/architecture/`, or the development `ARCHITECTURE_*.md` files.** The verification described above was performed in the original development tree; it does not mean the same automated tests can be re-run from this folder alone.
 
-A unit test of the core that needs neither BIOS nor disk images is included as [src/test_core.goose](src/test_core.goose). It checks CPU flag computation and instruction execution, exceptions, the key map used for typing, the FDC command tables, DMAC registers the RTC calendar arithmetic, the disassembler's output, breakpoints, the drawing and state round trip of Sylvia and Olivia, the Mercury Unit's PCM, DMA and interrupt, and the X68030 bus.
+A unit test of the core that needs neither BIOS nor disk images is included as [src/test_core.goose](src/test_core.goose). It checks CPU flag computation and instruction execution, exceptions, the key map used for typing, the FDC command tables, DMAC registers the RTC calendar arithmetic, the disassembler's output, breakpoints, the drawing and state round trip of Sylvia and Olivia, the Mercury Unit's PCM, DMA and interrupt, and the X68030 bus and internal SCSI.
 
 ```powershell
 goose build .\src\test_core.goose -o .\test_core.exe
 .\test_core.exe
 ```
 
-It prints `548 / 548 checks passed` when everything passes, and reports each failure and exits with status 1 otherwise. Building with `--debug` also enables the overflow and range checks.
+It prints `564 / 564 checks passed` when everything passes, and reports each failure and exits with status 1 otherwise. Building with `--debug` also enables the overflow and range checks.
 
 ## Troubleshooting and known limitations
 

@@ -37,8 +37,8 @@ let ::STATE_REWIND = state::Bank.Rewind;
 // 版の違う記録は読めない。
 // v9: バスの失敗の種類 (MMU の fault) を enum にした。
 // v10: MMU に SCC (マウス) を足した。
-// v14: X68030 (68030、PMMU、拡張 RAM) を足した。
-let ::STATE_VERSION = 14;
+// v14: X68030 (68030、PMMU、拡張 RAM) を足した。v15: X68030 の内蔵 SCSI を MMU に足した。
+let ::STATE_VERSION = 15;
 
 // blob の内訳。この順に並ぶ。
 struct BlobLayout {

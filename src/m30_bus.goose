@@ -8,8 +8,7 @@
 //     IPL の初期化の途中 ($FF1740-$FF1750、または $000CBC が $10) ならアドレスエラーにする。
 //   - $FC0000-$FDFFFF は ROM30 (内蔵 SCSI の ROM)、$FA0000-$FAFFFF は IPL ROM の $FF0000 の写し。
 //     外付け SCSI の ROM ($EA0000) はない。ROM への書き込みは捨てる (arcl は ROM の中身を書き換える)。
-//   - $E96000-$E9601F の SASI はない。$E96020-$E9603F は内蔵 SCSI (SPC) だが、まだ「何もつながっていない」
-//     と答えるだけ。
+//   - $E96000-$E9601F の SASI はない。$E96020-$E9603F は内蔵 SCSI (x68k_spc030、M68kMMU が受け持つ)。
 //   - 16 / 32 ビットの読み書きはバイトに分けて機器へ届ける。途中で失敗したら残りは捨てる。
 //
 // バスの失敗は記録しておき、m30_cpu が命令の終わりで例外にする。失敗のあとの読み書きは捨てる。
@@ -83,24 +82,12 @@ fn blocked(m: M68kMMU&, x: u32, write: bool) -> bool {
     return false;
 }
 
-// 内蔵 SCSI (SPC、$E96020-$E9603F) に何もつながっていないときの読み出し。
-fn scsi_absent_read(x: u32) -> u32 {
-    let reg = (x - 0xE96020) & 31;
-    if reg == 0x01 { return 0x80; } // BDID
-    if reg == 0x0B || reg == 0x0D { return 0; } // PSNS、SSTS
-    return 0xFF;
-}
-
 fn rd_byte(m: M68kMMU&, a: u32) -> u32 {
     if ext_hit(a) { return g_m30_ext_mem[(a - M30_EXT_BASE) as i64]; }
     let x = a & 0xFFFFFF;
     if blocked(m, x, false) { return 0; }
     if x < 0xC00000 { return x68k_ram_read(x as! i32); }
     if x >= 0xFE0000 { return x68k_ipl_read((x - 0xFE0000) as! i32); }
-    if x >= 0xE96000 && x < 0xE96040 {
-        if x >= 0xE96020 { return scsi_absent_read(x); }
-        return if (x & 2) != 0 { 0xFF } else { 0 }; // SASI はない
-    }
     if x >= 0xEA0000 && x < 0xEA2000 { return 0xFF; }
     if x >= 0xFA0000 && x < 0xFB0000 { return x68k_ipl_read((x - 0xFA0000 + 0x10000) as! i32); }
     if x >= 0xFC0000 && x < 0xFE0000 { return g_rom30[(x - 0xFC0000) as i64]; }
@@ -112,7 +99,6 @@ fn wr_byte(m: M68kMMU&, a: u32, v: u32) {
     let x = a & 0xFFFFFF;
     if blocked(m, x, true) { return; }
     if x < 0xC00000 { x68k_ram_write(x as! i32, (v & 0xFF) as! u8); return; }
-    if x >= 0xE96000 && x < 0xE96040 { return; }
     if x >= 0xFA0000 { return; } // ROM
     m.write8_bus(x, (v & 0xFF) as! u8);
 }

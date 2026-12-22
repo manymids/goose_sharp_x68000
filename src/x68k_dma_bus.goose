@@ -35,7 +35,7 @@ fn pump_sasi(mmu: M68kMMU&) {
     let step = if kind == 5 { 2 } else if kind == 6 { 4 } else { 1 };
     // デバイス側の番地は、ワードのポートなら 1 バイトごとに 2 進む
     let dev_step: u32 = if kind == 4 { step as u32 } else { (step * 2) as u32 };
-    while c.running() && mmu.sasi.is_ready() {
+    while c.running() && (if mmu.machine030 { mmu.spc.dma_ready() } else { mmu.sasi.is_ready() }) {
         var src = if dev_to_mem { c.dar } else { c.mar };
         var dst = if dev_to_mem { c.mar } else { c.dar };
         for _ in n {

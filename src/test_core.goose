@@ -30,6 +30,7 @@ import .x68k_olivia;
 import .x68k_mercury;
 import .x68k_dma_bus;
 import .m30_bus;
+import .x68k_spc030;
 
 var g_checks = 0;
 var g_failures = 0;
@@ -424,6 +425,7 @@ fn test_fdc_tables() {
     fdc.write(3, 0x08);
     fdc.write(3, 0x0F);
     check("a new command may interrupt the result phase", fdc.read(1) == 0x90 && result_left(fdc) == -1);
+
 }
 
 // デバッガ用の読み出しは、読むと状態が変わるレジスタを進めない。
@@ -1375,6 +1377,117 @@ fn mercury_fm(reg: u8, val: u8) {
 }
 
 // X68030 のバス (m30_bus): バスエラー、拡張 RAM、閉じた TVRAM、ROM の写し、SASI / SCSI の空き。
+// ---- X68030 の内蔵 SCSI (SPC) ----
+
+fn spc_wr(s: Spc030&, reg: i32, v: u8) { spc::write(s, (0xE96021 + 2 * reg) as! u32, v); }
+fn spc_rd(s: Spc030&, reg: i32) -> u8 { return spc::read(s, (0xE96021 + 2 * reg) as! u32); }
+
+// 選んでからプログラム転送で CDB を送る。
+fn spc_command(s: Spc030&, cdb: const u8[:]) {
+    spc_wr(s, 11, 0x01);                          // TEMP: ID 0
+    spc_wr(s, 12, 0); spc_wr(s, 13, 2); spc_wr(s, 14, 0x58);
+    spc_wr(s, 2, 0x20);                           // Select
+    spc_wr(s, 4, 0xFF);
+    spc_wr(s, 8, 2);                              // 相: コマンド
+    spc_wr(s, 12, 0); spc_wr(s, 13, 0); spc_wr(s, 14, cdb.len as! u8);
+    spc_wr(s, 2, 0x84);                           // Transfer (プログラム転送)
+    for b in cdb { spc_wr(s, 10, b); }
+    spc_wr(s, 4, 0xFF);
+}
+
+fn spc_xfer(s: Spc030&, phase: u8, n: u32) {
+    spc_wr(s, 8, phase);
+    spc_wr(s, 12, (n >> 16) as! u8); spc_wr(s, 13, (n >> 8) as! u8); spc_wr(s, 14, n as! u8);
+    spc_wr(s, 2, 0x84);
+}
+
+// 状態とメッセージを受け取る。状態を返す。
+fn spc_finish(s: Spc030&) -> u8 {
+    spc_wr(s, 4, 0xFF);
+    spc_xfer(s, 3, 1);
+    let st = spc_rd(s, 10);
+    spc_wr(s, 4, 0xFF);
+    spc_xfer(s, 7, 1);
+    spc_rd(s, 10);
+    spc_wr(s, 4, 0xFF);
+    return st;
+}
+
+fn test_spc030() {
+    var none: u8[>..] = [];
+    var hdd: u8[>..] = [];
+    hdd.resize(4 * 512, 0);
+    for i in 512 { hdd[512 + i] = ((i * 7 + 3) & 255) as! u8; }
+    var ds = DiskState {};
+    disk::restore(ds, none[..], none[..], hdd[..]);
+    var s = Spc030 {};
+    spc_wr(s, 0, 7);                              // BDID
+    spc_wr(s, 1, 0x01);                           // 割り込みを許す
+
+    // いない ID を選ぶと TIMEOUT と割り込み
+    spc_wr(s, 11, 0x04);
+    spc_wr(s, 2, 0x20);
+    check("spc: selecting a missing target times out", (spc_rd(s, 4) & 0x04) != 0 && s.irq_pending);
+    s.irq_pending = false;
+    spc_wr(s, 4, 0xFF);
+    check("spc: clearing INTS drops the line", !s.irq_line && (spc_rd(s, 6) & 0x80) == 0);
+
+    // ID 0 を選ぶと Command Complete
+    spc_wr(s, 11, 0x01);
+    spc_wr(s, 2, 0x20);
+    check("spc: selecting the disk completes", spc_rd(s, 4) == 0x10 && s.irq_pending && (spc_rd(s, 5) & 0x08) != 0);
+    spc_wr(s, 2, 0x00);                           // Bus Release
+    spc_wr(s, 4, 0xFF);
+
+    // READ(6) LBA 1
+    spc_command(s, [0x08 as u8, 0, 0, 1, 1, 0]);
+    check("spc: READ(6) goes to data in", (spc_rd(s, 5) & 0x07) == 1);
+    spc_xfer(s, 1, 512);
+    var same = true;
+    for i in 512 { if spc_rd(s, 10) != ((i * 7 + 3) & 255) as! u8 { same = false; } }
+    check("spc: READ(6) reads the sector", same && (spc_rd(s, 4) & 0x10) != 0);
+    check("spc: READ(6) status good", spc_finish(s) == 0 && (spc_rd(s, 5) & 0x08) == 0);
+
+    // WRITE(10) LBA 2 をプログラム転送で
+    spc_command(s, [0x2A as u8, 0, 0, 0, 0, 2, 0, 0, 1, 0]);
+    spc_xfer(s, 0, 512);
+    for i in 512 { spc_wr(s, 10, (255 - (i & 255)) as! u8); }
+    check("spc: WRITE(10) status good", spc_finish(s) == 0);
+    check("spc: WRITE(10) reaches the image", disk::hdd_byte(1024) == 255 && disk::hdd_byte(1024 + 511) == 0 && disk::hdd_byte(1536) == 0);
+
+    // READ CAPACITY: 最後のブロックは 3
+    spc_command(s, [0x25 as u8, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    spc_xfer(s, 1, 8);
+    var cap: u8[8] = [0; 8];
+    for i in 8 { cap[i] = spc_rd(s, 10); }
+    check("spc: READ CAPACITY", cap[3] == 3 && cap[6] == 2 && spc_finish(s) == 0);
+
+    // 知らないコマンドは CHECK CONDITION、REQUEST SENSE で ILLEGAL REQUEST
+    spc_command(s, [0x3F as u8, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    check("spc: an unknown command checks", spc_finish(s) == 2);
+    spc_command(s, [0x03 as u8, 0, 0, 0, 18, 0]);
+    spc_xfer(s, 1, 18);
+    var sense: u8[18] = [0; 18];
+    for i in 18 { sense[i] = spc_rd(s, 10); }
+    check("spc: sense says illegal request", sense[0] == 0x70 && sense[2] == 0x05 && sense[12] == 0x20 && spc_finish(s) == 0);
+
+    // DMA 転送: DMAC が運べる間は dma_ready
+    spc_command(s, [0x08 as u8, 0, 0, 1, 1, 0]);
+    spc_wr(s, 8, 1);
+    spc_wr(s, 12, 0); spc_wr(s, 13, 2); spc_wr(s, 14, 0);
+    check("spc: not ready before the transfer", !spc::dma_ready(s));
+    spc_wr(s, 2, 0x80);                           // Transfer (DMA)
+    check("spc: ready during a DMA transfer", spc::dma_ready(s));
+    for i in 512 { spc_rd(s, 10); }
+    check("spc: not ready after the last byte", !spc::dma_ready(s) && (spc_rd(s, 4) & 0x10) != 0);
+    check("spc: DMA read status good", spc_finish(s) == 0);
+
+    // SCTL のリセット
+    spc_wr(s, 1, 0x80);
+    check("spc: reset clears INTS", spc_rd(s, 4) == 0 && (spc_rd(s, 5) & 0x08) == 0);
+    disk::hdd_eject();
+}
+
 fn test_m30_bus() {
     fresh();
     let m .= g_mmu;
@@ -1412,8 +1525,10 @@ fn test_m30_bus() {
     var mirror_ok = true;
     for k: u32 in 64 { if m30::bus_r8(m, 0xFA0000 + k) != x68k_ipl_read(0x10000 + (k as! i32)) { mirror_ok = false; } }
     check("m30 bus: $FA0000 mirrors the IPL ROM at $FF0000", mirror_ok);
+    m.machine030 = true;
     check("m30 bus: no SASI at $E96000", m30::bus_r8(m, 0xE96001) == 0 && m30::bus_r8(m, 0xE96003) == 0xFF);
-    check("m30 bus: the SCSI controller has nothing attached", m30::bus_r8(m, 0xE96021) == 0x80 && m30::bus_r8(m, 0xE9602B) == 0);
+    check("m30 bus: the SCSI controller answers at $E96021", m30::bus_r8(m, 0xE96021) == 0x80 && m30::bus_r8(m, 0xE9602B) == 0 && m30::bus_r8(m, 0xE96020) == 0);
+    m.machine030 = false;
     check_eq("m30 bus: no external SCSI ROM", m30::bus_r8(m, 0xEA0044), 0xFF);
     check("m30 bus: the CPU type port reads $DC", { m.sysport_cputype = 0xDC; m30::bus_r8(m, 0xE8E00B) == 0xDC });
     m.sysport_cputype = 0xFF;
@@ -1521,6 +1636,7 @@ fn main() {
     test_olivia();
     test_mercury();
     test_m30_bus();
+    test_spc030();
     print(g_checks - g_failures, " / ", g_checks, " checks passed");
     if g_failures > 0 { exit(1); }
 }
