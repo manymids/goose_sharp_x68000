@@ -2,6 +2,7 @@
 
 import std;
 import json;
+import base64;
 import .mcp_args;
 import .x68k_ahead;
 import .x68k_output;
@@ -713,7 +714,8 @@ fn tool_command(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:]) {
 }
 
 // マクロの 1 ステップを実行する。失敗したら理由を err に書いて false。
-fn macro_step(emu: X68kEmulator&, op: const u8[:], step: const u8[:], frames_used: i32&, err: u8[>..]&) -> bool {
+// res には、結果を返す手順 (screenshot、mouse) の結果のオブジェクトを入れる。
+fn macro_step(emu: X68kEmulator&, op: const u8[:], step: const u8[:], frames_used: i32&, err: u8[>..]&, res: u8[>..]&) -> bool {
     var step_ok = true;
     if op == "clear_input" {
         input::release_held_keys(emu);
@@ -807,22 +809,10 @@ fn macro_step(emu: X68kEmulator&, op: const u8[:], step: const u8[:], frames_use
             }
         }
     } else if op == "screenshot" {
-        if !emu.ppu.frame_ready {
-            step_ok = false;
-            err.append("no frame available yet; call arcl_run first");
-        } else if json_has(step, "inline") {
-            step_ok = false;
-            err.append("inline PNG is not available in this build");
-        } else if extract_json_int(step, "scale", 1) != 1 || extract_json_int(step, "grid", 0) != 0 {
-            step_ok = false;
-            err.append("scaled or cropped PNG output is not available in this build");
-        } else {
-            var path_buf: u8[>..] = [];
-            if !extract_json_str(step, "path", path_buf) { path_buf.append("x68k_screenshot.bmp"); }
-            if !save_frame(emu, path_buf[..]) {
-                step_ok = false;
-                err.append("failed to write screenshot");
-            }
+        step_ok = screenshot_into(emu, step, res, err);
+        if step_ok {
+            append_machine(res, emu, 0, false, true);
+            res.append("}");
         }
     } else if op == "run" {
         let frames = extract_json_int(step, "frames", 1);
@@ -873,10 +863,13 @@ fn tool_input_macro(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:]) 
             write_text(id_buf, "each step needs a string 'op' field", true);
             return;
         }
-        let step_ok = macro_step(emu, op, step, frames_used, err);
+        var res: u8[>..] = [];
+        let step_ok = macro_step(emu, op, step, frames_used, err, res);
         if completed != 0 { results.append(","); }
         let ok_txt = if step_ok { "true" } else { "false" };
-        format(results, "{\"op\":\"", op, "\",\"ok\":", ok_txt, "}");
+        format(results, "{\"op\":\"", op, "\",\"ok\":", ok_txt);
+        if res.len > 0 { format(results, ",\"result\":", res); }
+        results.append("}");
         completed += 1;
         if !step_ok { break; }
     }
@@ -1228,75 +1221,108 @@ fn tools_list(id_buf: const u8[:]) {
     c_io_write_line(resp[0], resp.len as i32);
 }
 
-// 画面をファイルに書く。名前が .png で終わっていれば PNG、それ以外は BMP。
-// 本体が今表示している画面を書く
-fn save_frame(emu: X68kEmulator&, path: const u8[:]) -> bool {
-    return output::save_image(path, emu.ppu.fb[..], emu.ppu.screen_w, emu.ppu.screen_h);
-}
-
-fn tool_screenshot(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:]) {
+// スクリーンショットの本体。arcl_screenshot と arcl_input_macro の screenshot で共有する。
+// 切り出し (x/y/w/h)、整数倍の拡大 (scale、最近傍だけなので色は作らない)、grid の線 (マゼンタ、
+// 元の画面の grid ドットごと)。path を付けるとファイルに書き (.png なら PNG、それ以外は BMP)、
+// inline (既定 true) なら PNG を base64 で image_png_base64 に入れる。obj には閉じ括弧を付けない。
+fn screenshot_into(emu: X68kEmulator&, args: const u8[:], obj: u8[>..]&, err: u8[>..]&) -> bool {
     if !emu.ppu.frame_ready {
-        write_text(id_buf, "no frame available yet; call arcl_run first", true);
-        return;
+        err.append("no frame available yet; call arcl_run first");
+        return false;
     }
     let have_x = json_has(args, "x");
     let have_y = json_has(args, "y");
     let have_w = json_has(args, "w");
     let have_h = json_has(args, "h");
     if (have_x || have_y || have_w || have_h) && !(have_x && have_y && have_w && have_h) {
-        write_text(id_buf, "specify all of x,y,w,h together, or none for the full frame", true);
-        return;
+        err.append("specify all of x,y,w,h together, or none for the full frame");
+        return false;
     }
-    let sw = c_get_screen_width();
-    let sh = c_get_screen_height();
+    let sw = emu.ppu.screen_w;
+    let sh = emu.ppu.screen_h;
     var x = 0;
     var y = 0;
     var w = sw;
     var h = sh;
     if have_x {
-        x = extract_json_int(args, "x", 0);
-        y = extract_json_int(args, "y", 0);
+        x = extract_json_int(args, "x", -1);
+        y = extract_json_int(args, "y", -1);
         w = extract_json_int(args, "w", 0);
         h = extract_json_int(args, "h", 0);
     }
     if x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > sw || y + h > sh {
-        write_text(id_buf, "crop rectangle out of bounds of the current frame", true);
-        return;
+        err.append("crop rectangle out of bounds of the current frame");
+        return false;
     }
     let scale = extract_json_int(args, "scale", 1);
     if scale < 1 || scale > 16 {
-        write_text(id_buf, "scale must be between 1 and 16", true);
-        return;
+        err.append("scale must be between 1 and 16");
+        return false;
     }
-    let grid = extract_json_int(args, "grid", 0);
+    var grid = extract_json_int(args, "grid", 0);
     if grid > 0 && scale < 2 {
-        write_text(id_buf, "grid requires scale >= 2", true);
-        return;
+        err.append("grid requires scale >= 2");
+        return false;
     }
-    if (w * scale) * (h * scale) > 480000 {
-        write_text(id_buf, "scaled output too large; crop with x/y/w/h or reduce scale", true);
-        return;
+    if grid < 0 { grid = 0; }
+    let ow = w * scale;
+    let oh = h * scale;
+    let out_w: i64 = ow;
+    if out_w * oh > 480000 {
+        err.append("scaled output too large; crop with x/y/w/h or reduce scale");
+        return false;
     }
-    if json_has(args, "inline") {
-        write_text(id_buf, "inline PNG is not available in this build", true);
-        return;
-    }
-    if scale != 1 || grid != 0 || x != 0 || y != 0 || w != sw || h != sh {
-        write_text(id_buf, "scaled or cropped PNG output is not available in this build", true);
-        return;
-    }
+    let want_inline = extract_json_bool(args, "inline", true);
     var path_buf: u8[>..] = [];
-    if !extract_json_str(args, "path", path_buf) {
-        path_buf.append("x68k_screenshot.bmp");
+    let have_path = extract_json_str(args, "path", path_buf);
+
+    var px: u32[>..] = [];
+    for oy in 0..oh {
+        let src = (y + oy / scale) * sw + x;
+        for ox in 0..ow { px.push(emu.ppu.fb[src + ox / scale]); }
     }
-    if !save_frame(emu, path_buf[..]) {
-        write_text(id_buf, "failed to write screenshot", true);
+    if grid > 0 {
+        var gx = 0;
+        while gx <= w && gx * scale < ow {
+            for oy in 0..oh { px[oy * ow + gx * scale] = 0xFFFF00FF; }
+            gx += grid;
+        }
+        var gy = 0;
+        while gy <= h && gy * scale < oh {
+            for ox in 0..ow { px[gy * scale * ow + ox] = 0xFFFF00FF; }
+            gy += grid;
+        }
+    }
+    if have_path && !output::save_pixels(path_buf[..], px[..], ow, oh) {
+        err.append("failed to write screenshot to path");
+        return false;
+    }
+    format(obj, "{\"source_width\":", sw, ",\"source_height\":", sh, ",\"x\":", x, ",\"y\":", y, ",\"w\":", w, ",\"h\":", h,
+        ",\"scale\":", scale, ",\"width\":", ow, ",\"height\":", oh);
+    if have_path {
+        obj.append(",\"path\":");
+        json_append_quoted(obj, path_buf);
+    }
+    if want_inline {
+        var png: u8[>..] = [];
+        output::png_bytes(px[..], ow, oh, png);
+        obj.append(",\"image_png_base64\":\"");
+        base64::encode(obj, png[..]);
+        obj.push('"');
+    }
+    return true;
+}
+
+fn tool_screenshot(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:]) {
+    var obj: u8[>..] = [];
+    var err: u8[>..] = [];
+    if !screenshot_into(emu, args, obj, err) {
+        write_text(id_buf, err, true);
         return;
     }
-    var msg: u8[>..] = [];
-    msg.append("Screenshot saved to ");
-    msg.append(path_buf);
-    write_text(id_buf, msg, false);
+    append_machine(obj, emu, 0, false, true);
+    obj.append("}");
+    write_object(id_buf, obj);
 }
 
 fn tool_console_read(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:]) {

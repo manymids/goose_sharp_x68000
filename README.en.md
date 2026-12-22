@@ -179,6 +179,20 @@ The layers exposed by default are L0 and L1. To use debugging, device observatio
 
 A state file is about 16 MB plus the size of the inserted FD/HDD images (about 56 MB with a 40 MB HDD). It contains the media, so loading one needs no disk image. It can be read only by the build that wrote it. A damaged file, or one from another version, is refused with a reason and leaves the machine untouched.
 
+### `arcl_screenshot`
+
+The arguments and the response are the same as in `arcl_windows_x68k`.
+
+| Argument | Meaning |
+|---|---|
+| `x` `y` `w` `h` | The area to crop. Give all four; leave them out for the whole screen |
+| `scale` | Integer magnification (1 to 16). Nearest neighbour only, so no colors are made up. Up to 480,000 pixels after scaling |
+| `grid` | Draws magenta lines every `grid` dots of the source screen (needs `scale` 2 or more) |
+| `path` | Writes a file: PNG if it ends in `.png`, otherwise BMP |
+| `inline` | Puts the PNG, base64-encoded, in the response's `image_png_base64`. Default `true` |
+
+The response has `source_width` / `source_height` (the source screen), `x` `y` `w` `h` `scale`, `width` / `height` (the output size), `path` and `image_png_base64`. Without `path`, no file is written. The `screenshot` step of `arcl_input_macro` takes the same arguments, and its result goes in that step's `result`.
+
 ### Key names for `arcl_key`
 
 | Kind | Names |
@@ -361,7 +375,7 @@ It prints `471 / 471 checks passed` when everything passes, and reports each fai
 - If the GUI starts with an unintended disk, either launch with `--no-disk` or move the INI file aside after quitting. ARCL does not read the INI.
 - If no audio device is available, the emulator warns and runs silently.
 - Paths are handled as UTF-8, so non-ASCII names open, but their length is limited by Win32 `MAX_PATH` (260 characters), and Linux keeps the same limit.
-- `arcl_screenshot` writes PNG when the path ends in `.png` and BMP otherwise. Scaling, cropping and inline results are not supported.
+- `arcl_screenshot`'s `path` gets PNG when it ends in `.png` and BMP otherwise (`arcl_windows_x68k` always writes PNG).
 - `arcl_console_read` reads half-width characters only; kanji and kana come back as `?`.
 - The emulator assumes a single registered machine instance. Core sharing across multiple instances, RS-232C, and full compatibility with every VRAM mode/piece of software are unsupported or unverified.
 - CPU tracing (the T bit in SR) takes a trace exception after each instruction. When the instruction itself enters an exception, such as TRAP, no trace exception follows, unlike the real CPU.
