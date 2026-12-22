@@ -1,4 +1,6 @@
-// C 側 (Win32 のウィンドウ、入力、音声、ファイル選択) の関数の宣言
+// C 側 (ウィンドウ、入力、音声、ファイル選択) の関数の宣言。Windows は x68k_bridge_win32.c、
+// Linux は x68k_bridge_sdl.c (SDL2) が実装し、どちらにも共通の部分は x68k_bridge.c にある。
+// 名前の win32_ui_* は Linux でもそのまま使う。
 //
 // ここを通るパスとファイル名は、どちら向きもすべて UTF-8。
 let HOST_PATH_BYTES = 800; // C が返す最も長いパスが入る大きさ (x68k_path.h の PATH_CAP)

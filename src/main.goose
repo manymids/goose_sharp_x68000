@@ -23,8 +23,8 @@ fn launch_error(message: const u8[:]) {
 fn print_help() {
     write_stderr(str(
         "Goose Sharp X68000\n",
-        "Usage: arcl_windows_x68k_goose.exe [options] [disk-image]\n",
-        "  --system-dir PATH    BIOS directory (default: .\\keropi)\n",
+        "Usage: arcl_windows_x68k_goose[.exe] [options] [disk-image]\n",
+        "  --system-dir PATH    BIOS directory (default: keropi in the working directory)\n",
         "  --clock MHZ          10,16,25,50,75,100,150,200,250 (default: 10)\n",
         "  --scale 1|2          Initial GUI window scale\n",
         "  --mode 512|768       Initial display width (guest CRTC may change it)\n",
@@ -38,7 +38,7 @@ fn print_help() {
         "  --dump-after-frames N  Screenshot frame (default: 1200)\n",
         "  --ram N              Compatibility option; RAM is fixed at 12 MB\n",
         "  --help               Show this help\n",
-        "No default disk. GUI preferences: .\\arcl_windows_x68k_goose.ini\n"));
+        "No default disk. GUI preferences: arcl_windows_x68k_goose.ini in the working directory\n"));
 }
 
 fn write_dump(emu: X68kEmulator&, path: const u8[:]) {
@@ -51,9 +51,9 @@ fn write_dump(emu: X68kEmulator&, path: const u8[:]) {
 
 fn print_banner(content_path: const u8[:], sys_dir: const u8[:]) {
     print("=================================================");
-    print("  Goose Sharp X68000 Native Emulator (Win32)     ");
+    print("  Goose Sharp X68000 Native Emulator            ");
     print("=================================================");
-    print("CPU, devices and sound in Goose; Win32 host in C");
+    print("CPU, devices and sound in Goose; host (Win32 or SDL2) in C");
     print("Content Disk : ", content_path);
     print("System ROMs  : ", sys_dir);
     print("Clock / RAM  : ", c_get_cpu_mhz(), " MHz / 12 MB");
@@ -222,10 +222,10 @@ fn run_mcp(emu: X68kEmulator&, want_window: bool, screen_w: i32, screen_h: i32, 
 
 }
 
-// Win32 ウィンドウで実時間に合わせて動かす。max_frames > 0 ならその数で終わる。
+// ウィンドウ (Windows は Win32、Linux は SDL2) で実時間に合わせて動かす。max_frames > 0 ならその数で終わる。
 fn run_gui(emu: X68kEmulator&, screen_w: i32, screen_h: i32, scale: i32, max_frames: i64, dump_path: const u8[:], dump_after: i64) {
     if !open_window(screen_w, screen_h, scale) {
-        print("ERROR: Failed to create Win32 window!");
+        print("ERROR: Failed to create the window!");
         return;
     }
     print("Window opened (", screen_w, "x", screen_h, "). Close window or press ESC to exit.");

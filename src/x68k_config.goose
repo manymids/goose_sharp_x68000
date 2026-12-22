@@ -1,7 +1,7 @@
 // ウィンドウで起動したときの設定 (arcl_windows_x68k_goose.ini)。機械のチェックポイントとは別のもの。
 //
 // ファイルは UTF-8 で、[gui] の見出しの下に key=value の行が並ぶ。読み書きは標準ライブラリで行い、
-// 絶対パスへの変換と、旧版が ANSI で書いたパスの変換だけを C (Win32) に頼む。
+// 絶対パスへの変換と、旧版が ANSI で書いたパスの変換だけを C (Windows は Win32、Linux は POSIX) に頼む。
 // ARCL (--mcp) とウィンドウなしの起動では、ファイルを読みも書きもしない。
 
 import std;
@@ -22,7 +22,7 @@ let ::GUI_HDD = 3;
 
 let CONFIG_FILE = "arcl_windows_x68k_goose.ini";
 let MAX_FILE_BYTES = 16383;   // これより後ろは読まない
-let PATH_BYTES = 781;         // Win32 の MAX_PATH (260) 文字を UTF-8 にした長さ + 1
+let PATH_BYTES = 781;         // Win32 の MAX_PATH (260) 文字を UTF-8 にした長さ + 1 (Linux も同じ上限)
 let CLOCKS: i32[9] = [10, 16, 25, 50, 75, 100, 150, 200, 250];
 let INT_KEYS: const u8[:][INT_COUNT] = ["clock_mhz", "scale", "screen_width", "run_ahead"];
 let PATH_KEYS: const u8[:][4] = ["bios_dir", "fd0", "fd1", "hdd"];
@@ -196,7 +196,7 @@ fn render(out: u8[>..]&) {
 // 既定の設定にして、allow_file ならファイルから読む。
 fn open(allow_file: bool) {
     g_settings = Settings {};
-    set_path(GUI_BIOS, ".\\keropi");
+    set_path(GUI_BIOS, "keropi");   // 作業フォルダの keropi。絶対パスにして持つ
     guard allow_file else { return; }   // ARCL ではファイルを見もしない
     g_settings.enabled = true;
     var contents: u8[>..] = [];

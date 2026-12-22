@@ -23,6 +23,7 @@ import .x68k_output;
 import .x68k_config;
 import .x68k_ahead;
 import .x68k_scc;
+import .x68k_bridge;
 
 var g_checks = 0;
 var g_failures = 0;
@@ -1099,7 +1100,9 @@ fn test_config() {
     config::open(false);
     check("config: defaults", config::int_value(GUI_CLOCK) == 10 && config::int_value(GUI_SCALE) == 1 && config::int_value(GUI_WIDTH) == 768);
     let bios = config::path(GUI_BIOS);
-    check("config: the default BIOS folder is absolute", bios.len > 9 && bios[1] == ':' && bios[bios.len - 7..] == "\\keropi");
+    // Windows は C:\...\keropi、Linux は /.../keropi
+    check("config: the default BIOS folder is absolute", bios.len > 7 && (bios[0] == '/' || bios[1] == ':')
+        && bios[bios.len - 6..] == "keropi" && (bios[bios.len - 7] == '\\' || bios[bios.len - 7] == '/'));
 
     // 値の読み方は C の strtol と同じ
     check("config: a plain number", config::read_int("a=25\r\n", "a", 1) == 25);
@@ -1117,7 +1120,10 @@ fn test_config() {
         && config::int_value(GUI_AHEAD) == 2);
     check("config: run_ahead stops at 4", config::set_int(GUI_AHEAD, 4) && !config::set_int(GUI_AHEAD, 5) && config::int_value(GUI_AHEAD) == 4);
     check("config: a scale of 3 is refused", config::int_value(GUI_SCALE) == 1);
-    check("config: a path is kept", config::path(GUI_FD1) == "C:\\x\\y.d88");
+    // 入れたパスはその絶対パスで持つ (Windows ではそのまま、Linux では作業フォルダの下の名前になる)
+    var fd1_full: u8[781] = [0; 781];
+    let fd1_len = c_full_path("C:\\x\\y.d88", fd1_full[0], 781);
+    check("config: a path is kept", fd1_len > 0 && config::path(GUI_FD1) == fd1_full[..fd1_len]);
     config::parse("[gui]\r\nversion=2\r\nclock_mhz=16\r\n");
     check("config: another version is ignored", config::int_value(GUI_CLOCK) == 50);
 
