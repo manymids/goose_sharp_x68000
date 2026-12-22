@@ -346,7 +346,7 @@ static void cpu_clock_check_menu(void) {
     if (!g_clock_menu) return;
     idx = cpu_clock_index(g_cpu_mhz);
     if (idx < 0) idx = 0;
-    CheckMenuRadioItem(g_clock_menu, 501, 509, 501 + idx, MF_BYCOMMAND);
+    CheckMenuRadioItem(g_clock_menu, 501, 500 + X68K_CPU_CLOCK_COUNT, 501 + idx, MF_BYCOMMAND);
 }
 
 void host_cpu_clock_changed(void) {
@@ -372,7 +372,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
     switch (msg) {
         case WM_COMMAND: {
             int id = LOWORD(wParam);
-            if (id >= 501 && id <= 509) {
+            if (id >= 501 && id <= 500 + X68K_CPU_CLOCK_COUNT) {
                 c_set_cpu_mhz(k_cpu_clocks[id - 501]);
                 g_settings_changed = 1;
                 return 0;
@@ -698,15 +698,11 @@ bool win32_ui_init(X68kByteView title_bytes, int w, int h, int scale) {
     AppendMenuA(hMenuBar, MF_POPUP, (UINT_PTR)hViewMenu, "&View");
 
     g_clock_menu = CreatePopupMenu();
-    AppendMenuA(g_clock_menu, MF_STRING, 501, "10 MHz");
-    AppendMenuA(g_clock_menu, MF_STRING, 502, "16 MHz");
-    AppendMenuA(g_clock_menu, MF_STRING, 503, "25 MHz");
-    AppendMenuA(g_clock_menu, MF_STRING, 504, "50 MHz");
-    AppendMenuA(g_clock_menu, MF_STRING, 505, "75 MHz");
-    AppendMenuA(g_clock_menu, MF_STRING, 506, "100 MHz");
-    AppendMenuA(g_clock_menu, MF_STRING, 507, "150 MHz");
-    AppendMenuA(g_clock_menu, MF_STRING, 508, "200 MHz");
-    AppendMenuA(g_clock_menu, MF_STRING, 509, "250 MHz");
+    for (int i = 0; i < X68K_CPU_CLOCK_COUNT; i++) {
+        char label[16];
+        snprintf(label, sizeof(label), "%d MHz", k_cpu_clocks[i]);
+        AppendMenuA(g_clock_menu, MF_STRING, (UINT_PTR)(501 + i), label);
+    }
     AppendMenuA(hMenuBar, MF_POPUP, (UINT_PTR)g_clock_menu, "&Clock");
     cpu_clock_check_menu();
 

@@ -56,7 +56,7 @@ goose_sharp_x68000/
     sram.dat       Optional: 16,384 bytes (16 KiB)
 ```
 
-You are responsible for obtaining the ROM files and confirming you have the rights to use them. The emulator can start without `sram.dat`; it will be saved to the BIOS directory on normal exit. RAM is fixed at 12 MB, and the RAM-size field inside SRAM is set to match.
+You are responsible for obtaining the ROM files and confirming you have the rights to use them. The emulator can start without `sram.dat`; it will be saved to the BIOS directory on normal exit. RAM is 12 MB by default and can be set from 1 to 12 MB with `--ram`; the RAM-size field inside SRAM is set to match.
 
 Launch from PowerShell after moving into this folder.
 
@@ -131,8 +131,8 @@ To reset to defaults, quit the application and move the INI file aside under a d
 
 | Item | Implementation / Scope |
 |---|---|
-| CPU / RAM | Motorola 68000, RAM fixed at 12 MB |
-| Clock | 10 / 16 / 25 / 50 / 75 / 100 / 150 / 200 / 250 MHz |
+| CPU / RAM | Motorola 68000, RAM 1 to 12 MB (default 12 MB) |
+| Clock | 10 / 16 / 25 / 33 / 50 / 66 / 75 / 100 / 150 / 200 / 250 MHz |
 | Video | TVRAM/GVRAM, CRTC, palette, sprites, BG, plane compositing |
 | Peripherals | MFP, FDC, DMAC, SASI, RTC (RP5C15) |
 | Floppy | FD0/FD1, raw `.2HD` / `.xdf`, DIM, D88. `.img` / `.bin` can also be selected as raw images |
@@ -212,7 +212,7 @@ Each entry of `results` gives the frame number after the run, PC, SR, the data a
 {"frames":240,"variants":[{"path":"stay.png"},{"buttons":["a"],"path":"fire.png"},{"keys":["space"],"path":"space.png"}]}
 ```
 
-Each copy takes a copy of the machine state (about 3 MB), the RAM (12 MB) and the inserted disk images (a few to a dozen ms per copy).
+Each copy takes a copy of the machine state (about 3 MB), the RAM (12 MB by default) and the inserted disk images (a few to a dozen ms per copy).
 
 ### `arcl_disasm`
 
@@ -259,7 +259,7 @@ arcl_windows_x68k_goose.exe [options] [disk-image]
 | `--frames N` | End regular execution after N frames. Not used with ARCL |
 | `--dump-frame PATH` | Destination for the BMP screenshot during regular execution. The `.bmp` extension is recommended |
 | `--dump-after-frames N` | Frame at which the screenshot is taken. Default is 1200 |
-| `--ram N` | Accepted for compatibility, but RAM is fixed at 12 MB |
+| `--ram N` | Main RAM in MB (1 to 12). Default is 12. `arcl_windows_x68k` defaults to 2, so pass `--ram 2` to compare the two under the same conditions |
 | `--help` / `-h` | Show help and exit |
 
 Example of running headlessly for a fixed number of frames and saving a screenshot. When using `--no-window` outside of ARCL, you need either `--frames` or `--dump-frame`.

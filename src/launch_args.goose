@@ -22,7 +22,7 @@ struct Options {
     mcp_mode: bool = false,
     no_window: bool = false,
     help: bool = false,
-    ram_ignored: bool = false, // --ram に 12 以外が指定された (RAM は 12 MB 固定)
+    ram_mb: i32 = 12,       // --ram。メイン RAM の MB (1-12)。arcl_windows_x68k の既定は 2
     // 指定されたかどうか。指定のないものは、GUI では保存してある設定で補う。
     frames_set: bool = false,
     sys_set: bool = false,
@@ -94,9 +94,9 @@ fn apply_value(opt: Options&, name: const u8[:], value: const u8[:]) -> const u8
         opt.run_ahead = n as i32;
         opt.ahead_set = true;
     } else if name == "--ram" {
-        // 互換のために受け取る。RAM は 12 MB 固定。
-        let _, ok = number(value, 12, 12);
-        if !ok { opt.ram_ignored = true; }
+        let n, ok = number(value, 1, 12);
+        guard ok else { return "--ram must be 1 to 12\n"; }
+        opt.ram_mb = n as i32;
     }
     return "";
 }

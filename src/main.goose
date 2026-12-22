@@ -25,7 +25,7 @@ fn print_help() {
         "Goose Sharp X68000\n",
         "Usage: arcl_windows_x68k_goose[.exe] [options] [disk-image]\n",
         "  --system-dir PATH    BIOS directory (default: keropi in the working directory)\n",
-        "  --clock MHZ          10,16,25,50,75,100,150,200,250 (default: 10)\n",
+        "  --clock MHZ          10,16,25,33,50,66,75,100,150,200,250 (default: 10)\n",
         "  --scale 1|2          Initial GUI window scale\n",
         "  --mode 512|768       Initial display width (guest CRTC may change it)\n",
         "  --run-ahead N        Show the window N frames ahead (0-4) to cut input lag\n",
@@ -36,7 +36,7 @@ fn print_help() {
         "  --frames N           Stop after N frames (non-MCP)\n",
         "  --dump-frame PATH    Write a BMP screenshot (non-MCP)\n",
         "  --dump-after-frames N  Screenshot frame (default: 1200)\n",
-        "  --ram N              Compatibility option; RAM is fixed at 12 MB\n",
+        "  --ram N              Main RAM in MB, 1-12 (default: 12)\n",
         "  --help               Show this help\n",
         "No default disk. GUI preferences: arcl_windows_x68k_goose.ini in the working directory\n"));
 }
@@ -56,7 +56,7 @@ fn print_banner(content_path: const u8[:], sys_dir: const u8[:]) {
     print("CPU, devices and sound in Goose; host (Win32 or SDL2) in C");
     print("Content Disk : ", content_path);
     print("System ROMs  : ", sys_dir);
-    print("Clock / RAM  : ", c_get_cpu_mhz(), " MHz / 12 MB");
+    print("Clock / RAM  : ", c_get_cpu_mhz(), " MHz / ", x68k_ram_limit() / 1048576, " MB");
     print("Floppy Loaded: ", if disk::fd_loaded(0) { "Yes" } else { "No" });
     print("-------------------------------------------------");
 }
@@ -317,7 +317,6 @@ fn main() {
     let problem = launch::parse(cmd_args, opt);
     if problem.len > 0 { launch_error(problem); }
     if opt.help { print_help(); return; }
-    if opt.ram_ignored { write_stderr("warning: --ram is ignored; RAM is fixed at 12 MB\n"); }
     if opt.layers >= 0 { mcp::set_layers(opt.layers); }
 
     let mcp_mode = opt.mcp_mode;
@@ -344,14 +343,14 @@ fn main() {
     if sys_dir.len == 0 { launch_error("BIOS directory is empty; use --system-dir PATH\n"); }
 
     if c_set_cpu_mhz(clock_mhz) == 0 {
-        launch_error("--clock must be 10, 16, 25, 50, 75, 100, 150, 200, or 250\n");
+        launch_error("--clock must be 10, 16, 25, 33, 50, 66, 75, 100, 150, 200, or 250\n");
     }
-    if c_mem_set_ram_mb(12) == 0 {
+    if c_mem_set_ram_mb(opt.ram_mb) == 0 {
         write_stderr("failed to set RAM size\n");
         return;
     }
 
-    // ハードウェアメモリ (RAM 12MB, ROM, VRAM) の初期化
+    // ハードウェアメモリ (RAM 1-12 MB, ROM, VRAM) の初期化
     let mem_ok = x68k_mem_init(sys_dir[..]);
     if mem_ok != 0 { config::set_path(GUI_BIOS, sys_dir[..]); } // 保存するときに書く BIOS のフォルダ
     if mem_ok == 0 {

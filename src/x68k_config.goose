@@ -23,7 +23,7 @@ let ::GUI_HDD = 3;
 let CONFIG_FILE = "arcl_windows_x68k_goose.ini";
 let MAX_FILE_BYTES = 16383;   // これより後ろは読まない
 let PATH_BYTES = 781;         // Win32 の MAX_PATH (260) 文字を UTF-8 にした長さ + 1 (Linux も同じ上限)
-let CLOCKS: i32[9] = [10, 16, 25, 50, 75, 100, 150, 200, 250];
+let CLOCKS: i32[11] = [10, 16, 25, 33, 50, 66, 75, 100, 150, 200, 250];
 let INT_KEYS: const u8[:][INT_COUNT] = ["clock_mhz", "scale", "screen_width", "run_ahead"];
 let PATH_KEYS: const u8[:][4] = ["bios_dir", "fd0", "fd1", "hdd"];
 

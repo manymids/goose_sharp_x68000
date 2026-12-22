@@ -905,9 +905,11 @@ fn test_launch_args() {
     o = LaunchOptions {};
     check("args: -512 is a short form of --mode", launch::parse(["-512"], o) == "" && o.screen_w == 512 && o.mode_set);
     o = LaunchOptions {};
-    check("args: --ram other than 12 is noted, not refused", launch::parse(["--ram", "4"], o) == "" && o.ram_ignored);
+    check("args: --ram picks the RAM size", launch::parse(["--ram", "2"], o) == "" && o.ram_mb == 2);
     o = LaunchOptions {};
-    check("args: --ram 12 is quiet", launch::parse(["--ram", "12"], o) == "" && !o.ram_ignored);
+    check("args: --ram defaults to 12", launch::parse(["--ram", "12"], o) == "" && o.ram_mb == 12);
+    o = LaunchOptions {};
+    check("args: --ram out of range", launch::parse(["--ram", "13"], o) == "--ram must be 1 to 12\n");
     o = LaunchOptions {};
     check("args: --run-ahead", launch::parse(["--run-ahead", "2"], o) == "" && o.run_ahead == 2 && o.ahead_set);
     o = LaunchOptions {};

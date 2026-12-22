@@ -55,7 +55,7 @@ goose_sharp_x68000/
     sram.dat       任意: 16,384 bytes（16 KiB）
 ```
 
-ROM はご自身で使用権限を確認して用意してください。`sram.dat` は未配置でも起動でき、正常終了時に BIOS ディレクトリへ保存します。RAM は12MB固定で、SRAM内のRAM容量情報もこれに合わせます。
+ROM はご自身で使用権限を確認して用意してください。`sram.dat` は未配置でも起動でき、正常終了時に BIOS ディレクトリへ保存します。RAM は既定で12MBで、`--ram` で1〜12MBにできます。SRAM内のRAM容量情報もこれに合わせます。
 
 PowerShell でこのフォルダへ移動して起動します。
 
@@ -130,8 +130,8 @@ hdd=
 
 | 項目 | 実装・範囲 |
 |---|---|
-| CPU / RAM | Motorola 68000、RAM 12MB固定 |
-| クロック | 10 / 16 / 25 / 50 / 75 / 100 / 150 / 200 / 250 MHz |
+| CPU / RAM | Motorola 68000、RAM 1〜12MB（既定12MB） |
+| クロック | 10 / 16 / 25 / 33 / 50 / 66 / 75 / 100 / 150 / 200 / 250 MHz |
 | 映像 | TVRAM/GVRAM、CRTC、パレット、スプライト、BG、面の合成 |
 | 周辺機器 | MFP、FDC、DMAC、SASI、RTC（RP5C15）の実装 |
 | フロッピー | FD0・FD1、raw `.2HD` / `.xdf`、DIM、D88。rawイメージとして `.img` / `.bin` も選択可能 |
@@ -211,7 +211,7 @@ stdio対応のMCPクライアントから、次のように起動します。初
 {"frames":240,"variants":[{"path":"stay.png"},{"buttons":["a"],"path":"fire.png"},{"keys":["space"],"path":"space.png"}]}
 ```
 
-写しを作るたびに、機械の状態（約 3 MB）と RAM（12 MB）、挿入中のディスクイメージが写されます（1 本あたり数 ms〜十数 ms）。
+写しを作るたびに、機械の状態（約 3 MB）と RAM（既定 12 MB）、挿入中のディスクイメージが写されます（1 本あたり数 ms〜十数 ms）。
 
 ### `arcl_disasm`
 
@@ -258,7 +258,7 @@ arcl_windows_x68k_goose.exe [options] [disk-image]
 | `--frames N` | 通常実行をNフレームで終了。ARCLでは使用しない |
 | `--dump-frame PATH` | 通常実行のBMP保存先。拡張子は `.bmp` を推奨 |
 | `--dump-after-frames N` | 画面保存するフレーム。初期値1200 |
-| `--ram N` | 互換用に受理するが、RAMは12MB固定 |
+| `--ram N` | メインRAMのMB数（1〜12）。初期値12。`arcl_windows_x68k` の既定は2なので、同じ条件で比べるときは `--ram 2` |
 | `--help` / `-h` | ヘルプを表示して終了 |
 
 ヘッドレスで一定フレームを実行し、画面を保存する例です。ARCL以外で `--no-window` を使う場合は、`--frames` または `--dump-frame` が必要です。
