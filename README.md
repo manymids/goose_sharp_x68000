@@ -2,7 +2,7 @@
 
 *[English README](README.en.md)*
 
-Goose 言語で CPU・メモリ・周辺機器・描画を実装した、Windows 向けの Sharp X68000 エミュレータです。Win32 GUI と、stdio 経由で外部ツールから操作する ARCL MCP に対応します。`arcl_windows_x68k` からの移植を基に開発しています。
+Goose 言語で CPU・メモリ・周辺機器・描画を実装した、Windows と Linux で動く Sharp X68000 エミュレータです。ウィンドウ（Windows は Win32、Linux は SDL2）と、stdio 経由で外部ツールから操作する ARCL MCP に対応します。`arcl_windows_x68k` からの移植を基に開発しています。
 
 互換性は開発中です。超連射68KとフロッピーなしのX68000版Doomで起動・保存復帰を検証していますが、すべてのソフトや実機の動作を保証するものではありません。BIOS・CG-ROM・OS・ゲーム・ディスクイメージは同梱しません。
 
@@ -17,7 +17,7 @@ goose_sharp_x68000/
   .gitignore
   src/
     main.goose           起動・GUI・ARCLの入口
-    main.build           CソースとWin32ライブラリの指定
+    main.build           CソースとOSごとのライブラリの指定
     m68k_*.goose          CPU・MMU・逆アセンブラ
     mcp_server.goose      ARCL MCP
     mcp_args.goose        MCPの引数の取り出し
@@ -27,9 +27,12 @@ goose_sharp_x68000/
     x68k_output.goose     画面と音のファイルへの書き出し
     x68k_*.goose          機器・描画・保存・共有サービス
     test_core.goose/.build コアの単体テスト
-    x68k_bridge.c/.h      Win32・ファイル・音声出力
+    x68k_bridge.c/.h      OS共通のC部分（ARCLの行バッファ、BIOS・RAM、ディスクの要求、キー入力）
+    x68k_bridge_win32.c   Windows: Win32のウィンドウ・メニュー・入力・音声出力・ファイル
+    x68k_bridge_sdl.c     Linux: SDL2のウィンドウ・入力・音声出力、POSIXのファイル
+    x68k_bridge_host.h    上の3つで共有する宣言
     x68k_config.h         CPUクロックの一覧（C側のメニュー用）
-    x68k_path.h           パスのUTF-8とWin32のワイド文字の変換
+    x68k_path.h           パスのUTF-8とWin32のワイド文字の変換（Linuxはそのまま）
     sound/fmgen-readme.txt FMGEN（x68k_opm.goose の元のコード）の説明・条件の原文
 ```
 
@@ -37,7 +40,7 @@ goose_sharp_x68000/
 
 ## 最初の起動
 
-Windows の x64 環境を対象にしています。まず後述の手順で `src/main.goose` をビルドし、プロジェクトのルートに `arcl_windows_x68k_goose.exe` を作成してください。別途配布されたexeがある場合も、同じ配置で使用できます。
+Windows の x64 環境を前提に説明します（Linux は「Linux でのビルドと起動」を参照）。まず後述の手順で `src/main.goose` をビルドし、プロジェクトのルートに `arcl_windows_x68k_goose.exe` を作成してください。別途配布されたexeがある場合も、同じ配置で使用できます。
 
 起動時の**カレントディレクトリ**に `keropi` フォルダを用意します。exe の場所とカレントディレクトリが異なる場合も、この基準は変わりません。
 
@@ -133,7 +136,7 @@ hdd=
 | 周辺機器 | MFP、FDC、DMAC、SASI、RTC（RP5C15）の実装 |
 | フロッピー | FD0・FD1、raw `.2HD` / `.xdf`、DIM、D88。rawイメージとして `.img` / `.bin` も選択可能 |
 | HDD | SASI、`.hdf` / `.hds`、最大40MiB。GUIのHDDメニューでは `.img` も選択可能 |
-| 音声 | YM2151 / ADPCMの合成、Win32 waveOut出力 |
+| 音声 | YM2151 / ADPCMの合成、Win32 waveOut（Windows）/ SDL2（Linux）出力 |
 | 画面保存 | BMP出力 |
 | 保存状態 | 同一プロセス内の通常スロット・名前付きsnapshot・rewind |
 
@@ -280,11 +283,43 @@ goose build .\src\main.goose -o .\arcl_windows_x68k_goose.exe
 goose build .\src\main.goose --debug -o .\arcl_windows_x68k_goose_debug.exe
 ```
 
-Gooseがソースと同じフォルダの [src/main.build](src/main.build) を使用します。`c_sources` と `c_include` の相対パスはこの配置を前提としているため、`src` 内のファイルはまとめて維持してください。C部分は `src/x68k_bridge.c` だけで、Win32（ウィンドウ、入力、音声の再生、ファイル選択、ディレクトリ一覧、パスの変換）を受け持ちます。機械（CPU・周辺機器・音源）、画面・音のファイルへの書き出し、GUI設定（INI）はGooseです。
+Gooseがソースと同じフォルダの [src/main.build](src/main.build) を使用します。`c_sources` と `c_include` の相対パスはこの配置を前提としているため、`src` 内のファイルはまとめて維持してください。C部分は、OS共通の `src/x68k_bridge.c` と、Windows では `src/x68k_bridge_win32.c`（Win32）、Linux では `src/x68k_bridge_sdl.c`（SDL2とPOSIX）で、ウィンドウ、入力、音声の再生、ファイル選択、ディレクトリ一覧、パスの変換を受け持ちます。機械（CPU・周辺機器・音源）、画面・音のファイルへの書き出し、GUI設定（INI）はGooseです。
 
 `-o` でexeをプロジェクトのルートへ出力することで、実行時の `keropi` とINIの場所も分かりやすくなります。`src` 内にexeを置いた場合でも、BIOSやINIの基準はexeの場所ではなく、起動時のカレントディレクトリです。
 
 この公開用構成には、元の開発ツリー用 `tools/architecture/build.ps1` は含まれていません。ここでは上記のGooseコマンドを使用してください。
+
+## Linux でのビルドと起動
+
+Linux x64（glibc 2.35以降。Ubuntu 22.04・Debian 12以降）でもビルドできます。Ubuntu 24.04で確認しています。Gooseコンパイラ（Linux版のリリース、`brew install goose-lang`、またはソースからのビルド）、gccかclang、SDL2の開発用パッケージが必要です。
+
+```sh
+sudo apt install build-essential libsdl2-dev
+cd ~/work/goose_sharp_x68000
+goose build src/main.goose -o ./arcl_windows_x68k_goose
+./arcl_windows_x68k_goose
+```
+
+実行ファイルの名前は Windows 版から `.exe` を除いたものです。BIOS の置き場所（作業フォルダの `keropi`、または `--system-dir`）、INI、起動引数、ARCL MCP は Windows 版と同じです。MCP クライアントへの登録では、`command` を Linux の実行ファイルの絶対パスにします。
+
+Linux のウィンドウ（SDL2）にはメニューがありません。当面は次のキーとファイルのドロップで代わりにします。
+
+| キー / 操作 | 動作 |
+|---|---|
+| F5 | リセット |
+| F11 | 表示倍率の1倍 / 2倍の切り替え |
+| F12 / 中クリック | マウスの捕捉と解除 |
+| Esc / ウィンドウを閉じる | 終了 |
+| ウィンドウへディスクイメージをドロップ | FD0へ挿入してリセット（`.hdf` / `.hds` はHDD） |
+
+FD1、クロック、初期画面、先読み、ステートのスロット、マウスの速さは、Linux のウィンドウからは変えられません。起動引数（`--clock`、`--mode`、`--run-ahead` など）か INI で指定してください。キーは日本語配列のキーの位置で X68000 のキーに対応させています。
+
+ウィンドウを開かない（ARCL と `--no-window` だけの）ビルドなら SDL2 は不要です。`src/main.build` の `c_libs_linux = ["SDL2"];` の行を `c_defines_linux = ["X68K_NO_SDL"];` に替えてビルドします。単体テストはこの形でビルドされるので、SDL2 なしで動きます。
+
+```sh
+goose build src/test_core.goose -o ./test_core
+./test_core
+```
 
 ## 実装と検証の範囲
 
@@ -304,7 +339,7 @@ Gooseがソースと同じフォルダの [src/main.build](src/main.build) を�
 | [src/x68k_config.goose](src/x68k_config.goose) | GUI用INI。機械の保存状態とは独立 |
 | [src/x68k_ahead.goose](src/x68k_ahead.goose) | 先読み（別スレッドの写し / ウィンドウに見せる先の画面） |
 | [src/x68k_output.goose](src/x68k_output.goose) | 画面（BMP・PNG）と音（WAV）の書き出し、録音 |
-| `src/x68k_bridge.c` | Win32（ウィンドウ・入力・音声デバイス・ファイル選択） |
+| `src/x68k_bridge.c` / `src/x68k_bridge_win32.c` / `src/x68k_bridge_sdl.c` | OS共通の部分 / Win32 / SDL2とPOSIX（ウィンドウ・入力・音声デバイス・ファイル選択） |
 
 元の開発ツリーではrelease/debugのCPU・機器・保存・寿命管理・設定のテストと、超連射68K・Doomの起動および保存復帰を確認しています。設定については、ARCLとの分離、CLIの優先、初回空起動、書き込み失敗時の既存INI維持も検証しています。
 
@@ -317,20 +352,20 @@ goose build .\src\test_core.goose -o .\test_core.exe
 .\test_core.exe
 ```
 
-すべて通ると `459 / 459 checks passed` と表示し、失敗があれば内容を出して終了コード1で終わります。`--debug` を付けてビルドすると、桁あふれと範囲の検査も有効になります。
+すべて通ると `471 / 471 checks passed` と表示し、失敗があれば内容を出して終了コード1で終わります。`--debug` を付けてビルドすると、桁あふれと範囲の検査も有効になります。
 
 ## 困ったとき・既知の制限
 
 - BIOSが見つからない場合は、カレントディレクトリと `keropi` の位置、ファイル名・サイズを確認してください。`--system-dir` の絶対パス指定でも切り分けできます。別プロジェクトやexeの隣のROMへ自動でフォールバックしません。
 - 意図しないディスクでGUIが起動する場合は、`--no-disk` で起動するか、終了後にINIを退避してください。ARCLではINIは読みません。
 - 音声デバイスが使用できない場合は警告して無音で実行します。
-- パスはUTF-8で扱うので日本語を含んでいても開けますが、長さにはWin32の `MAX_PATH`（260文字）の制約があります。
+- パスはUTF-8で扱うので日本語を含んでいても開けますが、長さにはWin32の `MAX_PATH`（260文字）の制約があります（Linuxでも同じ上限です）。
 - `arcl_screenshot` は、パスが `.png` で終わっていればPNG、それ以外はBMPで書きます。拡大・切り出し・インライン返却は未対応です。
 - `arcl_console_read` が読めるのは半角文字だけで、漢字やかなは `?` になります。
 - 単一の登録中機械を前提としています。複数インスタンスのコア共有、RS-232C、すべてのVRAMモード・ソフトの完全互換は未対応または未保証です。
 - CPUのトレース（SRのTビット）は、1命令ごとにトレース例外へ入ります。TRAPなど命令自身が例外に入った場合は、実機と違ってトレース例外を重ねません。
 
-不具合報告には、ビルド種別、Windows環境、起動引数、イメージ形式、再現操作、ログや画面を添えてください。BIOSやゲーム本体を添付する必要はありません。
+不具合報告には、ビルド種別、OSと環境、起動引数、イメージ形式、再現操作、ログや画面を添えてください。BIOSやゲーム本体を添付する必要はありません。
 
 ## 由来・権利情報
 

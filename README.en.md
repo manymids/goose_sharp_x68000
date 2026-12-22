@@ -2,7 +2,7 @@
 
 *[日本語版 README](README.md)*
 
-A Sharp X68000 emulator for Windows, implementing the CPU, memory, peripherals, and video rendering in the Goose language. It supports a Win32 GUI as well as an ARCL MCP server that can be driven from external tools over stdio. Development is based on a port from `arcl_windows_x68k`.
+A Sharp X68000 emulator for Windows and Linux, implementing the CPU, memory, peripherals, and video rendering in the Goose language. It supports a window (Win32 on Windows, SDL2 on Linux) as well as an ARCL MCP server that can be driven from external tools over stdio. Development is based on a port from `arcl_windows_x68k`.
 
 Compatibility work is ongoing. Boot and save/restore have been verified with Chourenjin 68K and the floppy-less X68000 version of Doom, but correct operation is not guaranteed for all software or against real hardware. The BIOS, CG-ROM, OS, games, and disk images are not included.
 
@@ -18,7 +18,7 @@ goose_sharp_x68000/
   .gitignore
   src/
     main.goose           Entry point for startup, GUI, and ARCL
-    main.build            C source and Win32 library specification
+    main.build            C sources and the libraries for each system
     m68k_*.goose          CPU, MMU, disassembler
     mcp_server.goose      ARCL MCP
     mcp_args.goose        Reading MCP tool arguments
@@ -28,9 +28,12 @@ goose_sharp_x68000/
     x68k_output.goose     Writing screens and sound to files
     x68k_*.goose          Devices, rendering, save state, shared services
     test_core.goose/.build Unit tests of the core
-    x68k_bridge.c/.h      Win32, file I/O, audio output
+    x68k_bridge.c/.h      The C shared by both systems (ARCL line buffer, BIOS/RAM, disk requests, key input)
+    x68k_bridge_win32.c   Windows: Win32 window, menus, input, audio output, files
+    x68k_bridge_sdl.c     Linux: SDL2 window, input, audio output; POSIX files
+    x68k_bridge_host.h    Declarations shared by the three above
     x68k_config.h         The CPU clock list (for the C menu)
-    x68k_path.h           Conversion between UTF-8 paths and Win32 wide strings
+    x68k_path.h           Conversion between UTF-8 paths and Win32 wide strings (as they are on Linux)
     sound/fmgen-readme.txt Original notes and terms of FMGEN, the code x68k_opm.goose was rewritten from
 ```
 
@@ -38,7 +41,7 @@ The startup examples below assume you build the exe at the project root and run 
 
 ## First launch
 
-This targets Windows x64 environments. First, build `src/main.goose` using the steps described later to produce `arcl_windows_x68k_goose.exe` at the project root. If you have a separately distributed exe, you can use it with the same layout.
+These steps assume Windows x64 (for Linux, see "Building and running on Linux"). First, build `src/main.goose` using the steps described later to produce `arcl_windows_x68k_goose.exe` at the project root. If you have a separately distributed exe, you can use it with the same layout.
 
 Place a `keropi` folder in the **current directory** at launch time. This is the reference point regardless of where the exe itself is located.
 
@@ -134,7 +137,7 @@ To reset to defaults, quit the application and move the INI file aside under a d
 | Peripherals | MFP, FDC, DMAC, SASI, RTC (RP5C15) |
 | Floppy | FD0/FD1, raw `.2HD` / `.xdf`, DIM, D88. `.img` / `.bin` can also be selected as raw images |
 | HDD | SASI, `.hdf` / `.hds`, up to 40 MiB. `.img` can also be selected from the GUI's HDD menu |
-| Audio | YM2151 / ADPCM mixing, Win32 waveOut output |
+| Audio | YM2151 / ADPCM mixing, Win32 waveOut (Windows) / SDL2 (Linux) output |
 | Screenshots | BMP output |
 | Save states | In-process regular slots, named snapshots, and rewind |
 
@@ -281,11 +284,43 @@ Use a different output name for debug builds.
 goose build .\src\main.goose --debug -o .\arcl_windows_x68k_goose_debug.exe
 ```
 
-Goose uses [src/main.build](src/main.build), located in the same folder as the source. The relative paths in `c_sources` and `c_include` assume this layout, so keep the files under `src` together. The only C part is `src/x68k_bridge.c`; it handles Win32 (window, input, audio playback, file dialog, directory listing, path conversion). The machine (CPU, peripherals, sound chips), writing screens and sound to files, and the GUI settings (INI) are Goose.
+Goose uses [src/main.build](src/main.build), located in the same folder as the source. The relative paths in `c_sources` and `c_include` assume this layout, so keep the files under `src` together. The C part is `src/x68k_bridge.c`, shared by both systems, plus `src/x68k_bridge_win32.c` (Win32) on Windows or `src/x68k_bridge_sdl.c` (SDL2 and POSIX) on Linux; it handles the window, input, audio playback, file dialog, directory listing and path conversion. The machine (CPU, peripherals, sound chips), writing screens and sound to files, and the GUI settings (INI) are Goose.
 
 Using `-o` to output the exe at the project root also keeps the locations of `keropi` and the INI file clear at runtime. Even if you place the exe inside `src`, the reference point for the BIOS and INI files is the current directory at launch time, not the exe's own location.
 
 This public-distribution layout does not include `tools/architecture/build.ps1` from the original development tree. Use the Goose commands above instead.
+
+## Building and running on Linux
+
+It also builds on Linux x64 (glibc 2.35 or later: Ubuntu 22.04, Debian 12 or later). It has been checked on Ubuntu 24.04. You need the Goose compiler (the Linux release, `brew install goose-lang`, or a build from source), gcc or clang, and the SDL2 development package.
+
+```sh
+sudo apt install build-essential libsdl2-dev
+cd ~/work/goose_sharp_x68000
+goose build src/main.goose -o ./arcl_windows_x68k_goose
+./arcl_windows_x68k_goose
+```
+
+The executable has the Windows name without `.exe`. Where the BIOS goes (`keropi` in the working directory, or `--system-dir`), the INI file, the launch arguments and ARCL MCP are the same as on Windows. To register it with an MCP client, set `command` to the absolute path of the Linux executable.
+
+The Linux window (SDL2) has no menus. For now, these keys and dropping a file stand in for them.
+
+| Key / action | Effect |
+|---|---|
+| F5 | Reset |
+| F11 | Switch the display scale between 1x and 2x |
+| F12 / middle click | Capture and release the mouse |
+| Esc / closing the window | Quit |
+| Dropping a disk image on the window | Insert it into FD0 and reset (`.hdf` / `.hds` go to the HDD) |
+
+FD1, the clock, the initial screen, run-ahead, the state slots and the mouse speed can't be changed from the Linux window. Set them with launch arguments (`--clock`, `--mode`, `--run-ahead` and so on) or in the INI file. Keys are mapped to the X68000 keys by their position on a Japanese keyboard.
+
+A build that never opens a window (ARCL and `--no-window` only) needs no SDL2. Replace the line `c_libs_linux = ["SDL2"];` in `src/main.build` with `c_defines_linux = ["X68K_NO_SDL"];` and build. The unit tests are built this way, so they run without SDL2.
+
+```sh
+goose build src/test_core.goose -o ./test_core
+./test_core
+```
 
 ## Implementation and verification scope
 
@@ -305,7 +340,7 @@ This public-distribution layout does not include `tools/architecture/build.ps1` 
 | [src/x68k_config.goose](src/x68k_config.goose) | GUI INI handling. Independent of machine save states |
 | [src/x68k_ahead.goose](src/x68k_ahead.goose) | Running ahead (copies on worker threads / the screen shown ahead in the window) |
 | [src/x68k_output.goose](src/x68k_output.goose) | Writing screens (BMP, PNG) and sound (WAV) to files, audio recording |
-| `src/x68k_bridge.c` | Win32 (window, input, audio device, file dialog) |
+| `src/x68k_bridge.c` / `src/x68k_bridge_win32.c` / `src/x68k_bridge_sdl.c` | Shared part / Win32 / SDL2 and POSIX (window, input, audio device, file dialog) |
 
 In the original development tree, release/debug CPU, device, save, lifecycle-management, and configuration tests have been run, along with confirming boot and save/restore for Chourenjin 68K and Doom. For configuration, separation from ARCL, CLI priority, the initial empty boot, and retaining the existing INI on a failed write have also been verified.
 
@@ -318,20 +353,20 @@ goose build .\src\test_core.goose -o .\test_core.exe
 .\test_core.exe
 ```
 
-It prints `459 / 459 checks passed` when everything passes, and reports each failure and exits with status 1 otherwise. Building with `--debug` also enables the overflow and range checks.
+It prints `471 / 471 checks passed` when everything passes, and reports each failure and exits with status 1 otherwise. Building with `--debug` also enables the overflow and range checks.
 
 ## Troubleshooting and known limitations
 
 - If the BIOS can't be found, check the current directory, the location of `keropi`, and the file names/sizes. Specifying an absolute path with `--system-dir` can also help narrow down the issue. There is no automatic fallback to ROMs from another project or next to the exe.
 - If the GUI starts with an unintended disk, either launch with `--no-disk` or move the INI file aside after quitting. ARCL does not read the INI.
 - If no audio device is available, the emulator warns and runs silently.
-- Paths are handled as UTF-8, so non-ASCII names open, but their length is limited by Win32 `MAX_PATH` (260 characters).
+- Paths are handled as UTF-8, so non-ASCII names open, but their length is limited by Win32 `MAX_PATH` (260 characters), and Linux keeps the same limit.
 - `arcl_screenshot` writes PNG when the path ends in `.png` and BMP otherwise. Scaling, cropping and inline results are not supported.
 - `arcl_console_read` reads half-width characters only; kanji and kana come back as `?`.
 - The emulator assumes a single registered machine instance. Core sharing across multiple instances, RS-232C, and full compatibility with every VRAM mode/piece of software are unsupported or unverified.
 - CPU tracing (the T bit in SR) takes a trace exception after each instruction. When the instruction itself enters an exception, such as TRAP, no trace exception follows, unlike the real CPU.
 
-When reporting a bug, please include the build type, Windows environment, launch arguments, image format, reproduction steps, and logs or screenshots. There's no need to attach the BIOS or the game itself.
+When reporting a bug, please include the build type, operating system and environment, launch arguments, image format, reproduction steps, and logs or screenshots. There's no need to attach the BIOS or the game itself.
 
 ## Provenance and rights information
 
