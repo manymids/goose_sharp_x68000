@@ -34,7 +34,6 @@ goose_sharp_x68000/
     x68k_bridge_host.h    Declarations shared by the three above
     x68k_config.h         The CPU clock list (for the C menu)
     x68k_path.h           Conversion between UTF-8 paths and Win32 wide strings (as they are on Linux)
-    sound/fmgen-readme.txt Original notes and terms of FMGEN, the code x68k_opm.goose was rewritten from
 ```
 
 The startup examples below assume you build the exe at the project root and run it with that root as the current directory. `src` is where the source lives and is not normally used as the working directory for running the emulator.
@@ -226,7 +225,7 @@ As in arcl, `--cpu 68040` is the X68030 machine with its CPU replaced by a 68040
 - **Integer unit:** the instruction table is the 68030's, plus the 68040's MOVE16, CINV, CPUSH and PFLUSH; PMOVE takes the F-line exception. MOVEC reads and writes the 68040 registers (TC, ITT0/1, DTT0/1, URP, SRP, MMUSR), and CAAR is an illegal instruction. Cycle counts are Musashi's 68040 table.
 - **MMU:** as in Musashi, addresses are translated whenever bit 15 of TC or the enable bit of an ITT/DTT is set (three-level tables with 4K/8K pages, no ATC). A failed table walk is not an exception: the address is used as is.
 - **Exceptions:** a bus error stacks Musashi's 7-word frame (the 68000's shape); an address error stacks format A.
-- **FPU:** Musashi's FPU (a subset of the 68881/68882) is ported: FMOVE (integer, single, double, extended and packed decimal), FINT, FINTRZ, FSQRT, FABS, FNEG, FGETEXP, FADD, FSUB, FMUL, FDIV, FSMUL and FSDIV (both kept at extended precision), FREM, FCMP, FTST, FMOVECR, FMOVE/FMOVEM of the control registers, FMOVEM (only the modes Musashi handles), FScc (Dn and (d16,An)), FBcc, and FSAVE/FRESTORE (an IDLE frame). Other instructions and addressing modes take the F-line exception, as in Musashi. The arithmetic is a rewrite of Musashi's SoftFloat (extended precision), always at 80-bit precision. The rounding mode changes only when FPCR is written with FMOVE, and only the condition codes of FPSR change. Packed decimal goes through a double (17 digits), as in Musashi.
+- **FPU:** Musashi's FPU (a subset of the 68881/68882) is ported: FMOVE (integer, single, double, extended and packed decimal), FINT, FINTRZ, FSQRT, FABS, FNEG, FGETEXP, FADD, FSUB, FMUL, FDIV, FSMUL and FSDIV (both kept at extended precision), FREM, FCMP, FTST, FMOVECR, FMOVE/FMOVEM of the control registers, FMOVEM (only the modes Musashi handles), FScc (Dn and (d16,An)), FBcc, and FSAVE/FRESTORE (an IDLE frame). Other instructions and addressing modes take the F-line exception, as in Musashi. Extended-precision arithmetic is implemented clean-room in `src/m40_softfloat.goose` (IEEE 754-1985 80-bit extended precision, GPLv2). The rounding mode changes only when FPCR is written with FMOVE, and only the condition codes of FPSR change. Packed decimal goes through a double (17 digits), as in Musashi.
 - **State:** the FPU and the 68040 MMU registers are part of saved states (state version 16). A 68030 state and a 68040 state do not load into each other.
 
 Where the 68040 differs from arcl:
@@ -459,17 +458,17 @@ goose build src/test_core.goose -o ./test_core
 | [src/main.goose](src/main.goose) / [src/launch_args.goose](src/launch_args.goose) | Startup, GUI/ARCL event loop / parsing launch arguments |
 | `src/m68k_*` | CPU instructions, MMU |
 | `src/m30_*` | The 68030 and 68040 integer units and MMUs, the X68030 bus (checked against Musashi with [tools/m30/](tools/m30/README.md)) |
-| `src/m40_*` | The 68040 FPU, extended-precision arithmetic (SoftFloat), packed decimal conversion |
-| `src/x68k_mfp/fdc/dmac/sasi/rtc.goose` | Peripherals |
+| `src/m40_*` | The 68040 FPU, clean-room 80-bit extended-precision arithmetic, packed decimal conversion |
+| `src/x68k_mfp/fdc/dmac/sasi/rtc.goose` | Peripherals (clean-room GPLv2) |
 | [src/x68k_dma_bus.goose](src/x68k_dma_bus.goose) | DMAC channel 1-3 transfers (through the MMU; the channel 0 FDC transfer lives in the MMU) |
-| [src/x68k_adpcm.goose](src/x68k_adpcm.goose) / [src/x68k_opm.goose](src/x68k_opm.goose) | ADPCM (MSM6258) / FM synthesis (YM2151, rewritten from fmgen) |
+| [src/x68k_adpcm.goose](src/x68k_adpcm.goose) / [src/x68k_opm.goose](src/x68k_opm.goose) | ADPCM (MSM6258, clean-room GPLv2) / FM synthesis (YM2151, ported from ymfm, BSD-3-Clause) |
 | [src/x68k_disk.goose](src/x68k_disk.goose) | FD (XDF, D88, DIM) and HDD images |
-| [src/x68k_ppu.goose](src/x68k_ppu.goose) | Scanline processing and rendering composition |
+| [src/x68k_ppu.goose](src/x68k_ppu.goose) | Scanline processing and rendering composition (clean-room GPLv2) |
 | [src/x68k_emu.goose](src/x68k_emu.goose) | Frame progression and shared reset logic |
 | [src/x68k_state.goose](src/x68k_state.goose) | Shared save logic for regular saves, snapshots, and rewind, including the copies of RAM and the disk images |
 | [src/x68k_session.goose](src/x68k_session.goose) / [src/x68k_input.goose](src/x68k_input.goose) | Shared execution control and input handling across frontends |
 | [src/x68k_sylvia.goose](src/x68k_sylvia.goose) / [src/x68k_olivia.goose](src/x68k_olivia.goose) | Sylvia (native sprites, `$EB7000`) / Olivia (native 3D, `$EB5000`) |
-| [src/x68k_mercury.goose](src/x68k_mercury.goose) / [src/x68k_ymf288.goose](src/x68k_ymf288.goose) | Mercury Unit (PCM and MU4, `$ECC000`) / its FM chip (YMF288, rewritten from fmgen) |
+| [src/x68k_mercury.goose](src/x68k_mercury.goose) / [src/x68k_ymf288.goose](src/x68k_ymf288.goose) | Mercury Unit (PCM and MU4, `$ECC000`, clean-room GPLv2) / its FM+SSG chip (YMF288, clean-room using ymfm tables) |
 | [src/x68k_break.goose](src/x68k_break.goose) | The breakpoint and watchpoint table |
 | [src/mcp_server.goose](src/mcp_server.goose) / [src/mcp_args.goose](src/mcp_args.goose) | JSON-RPC parsing, exposed tools, responses / reading tool arguments |
 | [src/x68k_config.goose](src/x68k_config.goose) | GUI INI handling. Independent of machine save states |
@@ -488,7 +487,7 @@ goose build .\src\test_core.goose -o .\test_core.exe
 .\test_core.exe
 ```
 
-It prints `567 / 567 checks passed` when everything passes, and reports each failure and exits with status 1 otherwise. Building with `--debug` also enables the overflow and range checks.
+It prints `582 / 582 checks passed` when everything passes, and reports each failure and exits with status 1 otherwise. Building with `--debug` also enables the overflow and range checks.
 
 ## Troubleshooting and known limitations
 
@@ -503,8 +502,8 @@ It prints `567 / 567 checks passed` when everything passes, and reports each fai
 
 When reporting a bug, please include the build type, operating system and environment, launch arguments, image format, reproduction steps, and logs or screenshots. There's no need to attach the BIOS or the game itself.
 
-## Provenance and rights information
+## License and provenance
 
-See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the provenance of the original port and the sound code, and [src/sound/fmgen-readme.txt](src/sound/fmgen-readme.txt) for the original text of the bundled FMGEN notes and terms. `src/x68k_opm.goose` is FMGEN's OPM and `src/x68k_ymf288.goose` is FMGEN's OPNA and PSG, rewritten in Goose, and FMGEN's terms apply to them. Note the distinction between the Goose compiler's own license and the terms of the ported/third-party code included in the emulator.
+This project is distributed under the **GNU General Public License v2.0** ([LICENSE](LICENSE)). All previously non-commercial / GPL-incompatible components (Keropi/px68k peripheral & PPU code, FMGEN, and SoftFloat Release 2b) have been removed and replaced with clean-room Goose implementations or BSD-3-Clause (`ymfm`, [COPYING.ymfm](COPYING.ymfm)) / MIT (`Musashi`, [COPYING.musashi](COPYING.musashi)) code. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for details and [COMPAT_REPORT.md](COMPAT_REPORT.md) for compatibility verification results. Note the distinction between the Goose compiler's own license and this emulator's license.
 
 Rights to the BIOS, CG-ROM, OS, games, and disk images belong to their respective rights holders. The source distribution does not include this actual data, nor any personal SRAM or configuration files.

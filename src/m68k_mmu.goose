@@ -746,6 +746,8 @@ fn fdc_dma(dmac: X68kDMAC&, fdc: X68kFDC&, mmu: M68kMMU&) -> bool {
         if to_disk {
             // 転送カウンタが尽きたら TC。残っていれば次のセクタを待つ。
             fdc.write_buffer(dmac.ch[0].mtc == 0);
+        } else if dmac.ch[0].mtc == 0 {
+            fdc.ephase_end();
         } else {
             fdc.next_track();
         }

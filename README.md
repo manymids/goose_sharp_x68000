@@ -33,7 +33,6 @@ goose_sharp_x68000/
     x68k_bridge_host.h    上の3つで共有する宣言
     x68k_config.h         CPUクロックの一覧（C側のメニュー用）
     x68k_path.h           パスのUTF-8とWin32のワイド文字の変換（Linuxはそのまま）
-    sound/fmgen-readme.txt FMGEN（x68k_opm.goose の元のコード）の説明・条件の原文
 ```
 
 以下の起動例は、プロジェクトのルートにexeをビルドし、このルートをカレントディレクトリにする前提です。`src` はソースの配置先であり、通常の実行用ディレクトリにはしません。
@@ -458,10 +457,10 @@ goose build src/test_core.goose -o ./test_core
 | [src/main.goose](src/main.goose) / [src/launch_args.goose](src/launch_args.goose) | 起動・GUI/ARCLのイベントループ / 起動引数の解釈 |
 | `src/m68k_*` | CPU命令・MMU |
 | `src/m30_*` | 68030・68040の整数部とMMU、X68030のバス（[tools/m30/](tools/m30/README.md) で Musashi と照合） |
-| `src/m40_*` | 68040のFPU、拡張倍精度の計算（SoftFloat）、パック10進数の変換 |
+| `src/m40_*` | 68040のFPU、IEEE 754 拡張倍精度の計算（クリーンルーム実装）、パック10進数の変換 |
 | `src/x68k_mfp/fdc/dmac/sasi/rtc.goose` | 周辺機器 |
 | [src/x68k_dma_bus.goose](src/x68k_dma_bus.goose) | DMACのch1〜3の転送（MMUの読み書きを通る。ch0のFDC転送はMMUの側） |
-| [src/x68k_adpcm.goose](src/x68k_adpcm.goose) / [src/x68k_opm.goose](src/x68k_opm.goose) | ADPCM（MSM6258） / FM音源（YM2151。fmgenを書き直したもの） |
+| [src/x68k_adpcm.goose](src/x68k_adpcm.goose) / [src/x68k_opm.goose](src/x68k_opm.goose) | ADPCM（MSM6258） / FM音源（YM2151。ymfm BSD-3-Clause 由来） |
 | [src/x68k_disk.goose](src/x68k_disk.goose) | FD（XDF・D88・DIM）とHDDのイメージ |
 | [src/x68k_ppu.goose](src/x68k_ppu.goose) | 走査線・描画合成 |
 | [src/x68k_emu.goose](src/x68k_emu.goose) | フレーム進行と共通リセット |
@@ -469,7 +468,7 @@ goose build src/test_core.goose -o ./test_core
 | [src/x68k_session.goose](src/x68k_session.goose) / [src/x68k_input.goose](src/x68k_input.goose) | フロントエンド共通の実行制御と入力 |
 | [src/x68k_break.goose](src/x68k_break.goose) | ブレークポイントとウォッチポイントの表 |
 | [src/x68k_sylvia.goose](src/x68k_sylvia.goose) / [src/x68k_olivia.goose](src/x68k_olivia.goose) | Sylvia（ネイティブスプライト、`$EB7000`） / Olivia（ネイティブ3D、`$EB5000`） |
-| [src/x68k_mercury.goose](src/x68k_mercury.goose) / [src/x68k_ymf288.goose](src/x68k_ymf288.goose) | Mercury Unit（PCMとMU4、`$ECC000`） / その FM音源（YMF288。fmgenを書き直したもの） |
+| [src/x68k_mercury.goose](src/x68k_mercury.goose) / [src/x68k_ymf288.goose](src/x68k_ymf288.goose) | Mercury Unit（PCMとMU4、`$ECC000`） / その FM音源（YMF288。クリーンルーム実装） |
 | [src/mcp_server.goose](src/mcp_server.goose) / [src/mcp_args.goose](src/mcp_args.goose) | JSON-RPCの解析・公開ツール・応答 / 引数の取り出し |
 | [src/x68k_config.goose](src/x68k_config.goose) | GUI用INI。機械の保存状態とは独立 |
 | [src/x68k_ahead.goose](src/x68k_ahead.goose) | 先読み（別スレッドの写し / ウィンドウに見せる先の画面） |
@@ -502,8 +501,8 @@ goose build .\src\test_core.goose -o .\test_core.exe
 
 不具合報告には、ビルド種別、OSと環境、起動引数、イメージ形式、再現操作、ログや画面を添えてください。BIOSやゲーム本体を添付する必要はありません。
 
-## 由来・権利情報
+## ライセンス・権利情報
 
-移植元と音源コードの由来は [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)、同梱のFMGEN説明・条件の原文は [src/sound/fmgen-readme.txt](src/sound/fmgen-readme.txt) を参照してください。`src/x68k_opm.goose` はFMGENのOPMを、`src/x68k_ymf288.goose` はFMGENのOPNAとPSGをGooseに書き直したもので、FMGENの条件が及びます。Gooseコンパイラ自体のライセンスと、エミュレータに含まれる移植元・第三者コードの条件は区別してください。
+本プロジェクトは **GNU General Public License Version 2（GPLv2）**（[LICENSE](LICENSE)）のもとで配布されます。第三者コードの由来と条件は [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)（および [COPYING.ymfm](COPYING.ymfm)・[COPYING.musashi](COPYING.musashi)）を参照してください。けろぴー（px68k）由来デバイス群・FMGEN・SoftFloat Release 2b に由来するコードはすべてクリーンルーム設計または GPLv2 互換実装へ置き換えています。Gooseコンパイラ自体のライセンス（Apache-2.0）と、エミュレータのライセンス（GPLv2）は区別してください。
 
 BIOS・CG-ROM・OS・ゲーム・ディスクイメージの権利は各権利者に帰属します。ソースコードの配布物にはこれらの実データや個人のSRAM・設定を含めません。

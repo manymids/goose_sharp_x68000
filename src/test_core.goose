@@ -1023,6 +1023,32 @@ fn test_adpcm() {
     g_adpcm = X68kADPCM {};
     check("adpcm: a short time asks for nothing", g_adpcm.pre_update(10) == 0);
     check("adpcm: an empty buffer asks once per unit of time", g_adpcm.pre_update(2000) > 0);
+
+    // 補間サンプルが prev..cur の範囲から逆方向へはみ出さないこと (全クロック比)
+    g_adpcm = X68kADPCM {};
+    g_adpcm.set_pan(0x00); // 1/1024 + 両側出力
+    g_adpcm.set_clock(4);  // 4 MHz (3.9 kHz 相当)
+    g_adpcm.write(0xE92001, 2);
+    g_adpcm.write(0xE92003, 0x07); // low nibble +30, high nibble +4 -> level 0..34 (pcm 0..442)
+    var mono_ok = true;
+    var prev_s: i32 = -1;
+    while !g_adpcm.empty() {
+        let r, _ = g_adpcm.next_sample();
+        let ri = r as i32;
+        if ri < 0 || ri > 460 || ri < prev_s { mono_ok = false; }
+        prev_s = ri;
+    }
+    check("adpcm: linear interpolation is monotone without overshoot", mono_ok);
+
+    // DMAC Ch3 完了割り込み (adpcm_raise) が 1 回だけ上がること (二重発火しない)
+    var d_adpcm = X68kDMAC {};
+    d_adpcm.ch[3].ccr = DMA_CCR_INT;
+    d_adpcm.ch[3].niv = 0x6A;
+    d_adpcm.adpcm_raise();
+    let v1 = d_adpcm.peek_irq();
+    d_adpcm.ack_irq();
+    let v2 = d_adpcm.peek_irq();
+    check("adpcm: ch3 raises exactly one interrupt", v1 == 0x6A && v2 == -1 && d_adpcm.adpcm_vec == -1);
 }
 
 // YM2151 (x68k_opm)。fmgen と出力が一致することは別の突き合わせで確かめてあるので、
@@ -1037,10 +1063,9 @@ fn fm_write(reg: u8, val: u8) {
 fn test_opm() {
     g_fm.power_on();
     g_fm.machine_reset();
-    // 表: 対数→線形の先頭は 2^13、正弦波の先頭は 1/4 周期の最小値。値は fmgen の表と同じ
-    check("opm: log table starts at 2^13", opm::g_cl[0] == 8192 && opm::g_cl[1] == -8192 && opm::g_cl[512] == 4096);
-    // sin(pi / 1024) の対数: 2138。下位ビットが符号 (後半は負)
-    check("opm: sine table", opm::g_sine[0] == 4276 && opm::g_sine[512] == 4277);
+    // 表: ymfm 由来 (BSD-3-Clause) の対数正弦波テーブルと 2^(-x/256) べき乗テーブル
+    check("opm: power table starts near 2^13", opm::POWER_TABLE[0] == 0x1FE8 && opm::POWER_TABLE[255] == 0x1000);
+    check("opm: sine table", opm::SIN_TABLE[0] == 0x0859 && opm::SIN_TABLE[255] == 0x0000);
     // 16384 * 10^(-16 / 40)。fmgen の音量は 0.5 dB 単位で、-16 が px68k の既定の -8 dB
     check("opm: the default volume is -8 dB", g_fm.fmvolume == 6522);
     check("opm: idle status", g_fm.read_status() == 0 && !g_fm.irq);
@@ -1081,6 +1106,27 @@ fn test_opm() {
     buf = [0; 512];
     g_fm.mix(buf[..]);
     check("opm: a reset silences every voice", buf[100] == 0 && g_fm.read_status() == 0);
+
+    // ノイズチャンネル (ch7 OP4) はキーオフ減衰後に完全無音へ落ちること
+    fm_write(0x0F, 0x9F);       // noise enable, max freq
+    fm_write(0x27, 0xC7);       // ch7 both sides, alg 7
+    fm_write(0x7F, 0x00);       // ch7 OP4 TL = 0
+    fm_write(0x9F, 0x1F);       // AR max
+    fm_write(0xFF, 0xFF);       // D1L 15, RR 15 (fastest release)
+    fm_write(0x08, 0x47);       // key-on ch7 OP4
+    buf = [0; 512];
+    g_fm.mix(buf[..]);
+    var n_peak: i32 = 0;
+    for v in buf { n_peak = max(n_peak, abs(v as i32)); }
+    check("opm: noise channel makes sound when keyed on", n_peak > 500);
+    fm_write(0x08, 0x07);       // key-off ch7
+    for _ in 20 {
+        buf = [0; 512];
+        g_fm.mix(buf[..]);
+    }
+    var tail_peak: i32 = 0;
+    for v in buf { tail_peak = max(tail_peak, abs(v as i32)); }
+    check("opm: noise channel decays to silence after key-off", tail_peak == 0);
 }
 
 // ファイルの書き出し (x68k_output)。値は各形式の仕様と、元の C の実装が書いたファイルで確かめた。
