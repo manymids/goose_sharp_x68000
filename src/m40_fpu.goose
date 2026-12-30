@@ -4,6 +4,8 @@
 // する (Musashi の fatalerror と同じ。ea_fatal)。計算は m40_softfloat.goose、パック 10 進数の変換は
 // m40_decimal.goose。FPSR は条件コードのバイトだけ変わり、FPIAR は FMOVE で書いたときだけ変わる。
 // 丸めの向きは FPCR を FMOVE で書いたときだけ変わる (Musashi と同じ。FRESTORE は変えない)。
+//
+// 元の m68kfpu (MAME): Copyright Karl Stenerud, R. Belmont。BSD-3-Clause。条件の本文は COPYING.mame にある。
 
 import std;
 import .m30_bus;

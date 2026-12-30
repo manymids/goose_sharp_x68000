@@ -503,6 +503,6 @@ goose build .\src\test_core.goose -o .\test_core.exe
 
 ## ライセンス・権利情報
 
-本プロジェクトは **GNU General Public License Version 2（GPLv2）**（[LICENSE](LICENSE)）のもとで配布されます。第三者コードの由来と条件は [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)（および [COPYING.ymfm](COPYING.ymfm)・[COPYING.musashi](COPYING.musashi)）を参照してください。けろぴー（px68k）由来デバイス群・FMGEN・SoftFloat Release 2b に由来するコードはすべてクリーンルーム設計または GPLv2 互換実装へ置き換えています。Gooseコンパイラ自体のライセンス（Apache-2.0）と、エミュレータのライセンス（GPLv2）は区別してください。
+本プロジェクトは **GNU General Public License Version 2（GPLv2）**（[LICENSE](LICENSE)）のもとで配布されます。第三者コードの由来と条件は [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)（および [COPYING.ymfm](COPYING.ymfm)・[COPYING.musashi](COPYING.musashi)・[COPYING.mame](COPYING.mame)）を参照してください。けろぴー（px68k）由来デバイス群・FMGEN・SoftFloat Release 2b に由来するコードはすべてクリーンルーム設計または GPLv2 互換実装へ置き換えています。Gooseコンパイラ自体のライセンス（Apache-2.0）と、エミュレータのライセンス（GPLv2）は区別してください。
 
 BIOS・CG-ROM・OS・ゲーム・ディスクイメージの権利は各権利者に帰属します。ソースコードの配布物にはこれらの実データや個人のSRAM・設定を含めません。

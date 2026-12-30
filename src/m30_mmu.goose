@@ -3,6 +3,9 @@
 //   - TC の E が立っている間、データの読み書きの番地を表 (最大 3 段、ATC なし) で変換する。
 //   - 不正な記述子に当たると例外にせず、PMMU を止めて番地をそのまま使う。
 //   - PMOVE の実効アドレスは Musashi の FPU の補助関数と同じ範囲だけ受け付け、ほかは F ライン例外。
+//
+// 元の m68kmmu.h (MAME): Copyright R. Belmont, Hans Ostermeyer, Sven Schnelle。BSD-3-Clause。
+// 条件の本文は COPYING.mame にある。
 
 import .m30_bus;
 import .m30_cpu;

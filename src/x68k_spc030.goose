@@ -8,6 +8,8 @@
 // arcl はディスクのファイルを読み書きし、転送のたびにバッファを確保する。ここでは HDD イメージ
 // (x68k_disk、メモリの上) から 1 バイトずつ渡し、書き込みは 512 バイトそろうたびにイメージへ書く。
 // 確保がないので、arcl の「メモリが足りない」場合の応答 (CHECK CONDITION) は起きない。
+//
+// 元の mb87030.cpp (MAME): Copyright Sven Schnelle。BSD-3-Clause。条件の本文は COPYING.mame にある。
 
 import .x68k_disk;
 namespace spc;
