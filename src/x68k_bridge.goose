@@ -67,6 +67,10 @@ extern fn c_mem_switch_machine(on030: i32) -> i32;
 extern fn c_set_cpu_choice(choice: i32, rom30_ok: i32, switchable: i32);
 // メニューで選ばれた CPU。なければ -1。
 extern fn c_take_cpu_request() -> i32;
+// 拡張メニューの Mercury Unit。付いているか、今付け外しできるか。
+extern fn c_set_mercury_menu(on: i32, switchable: i32);
+// メニューで選ばれた状態 (1 は付ける、0 は外す)。なければ -1。
+extern fn c_take_mercury_request() -> i32;
 
 
 

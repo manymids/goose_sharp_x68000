@@ -35,6 +35,23 @@ struct Device {
 var g_on: bool = false;
 var g_mcry = Device {};
 
+// The unit asks DMA channel 2 for one word each time it has played one. The
+// credit is in 0.1 us times words per second, and is not part of a save state.
+let WORD_COST: i64 = 10000000;
+var g_dma_credit: i64 = 0;
+
+fn dma_clock(ticks: i32) {
+    if !g_on { return; }
+    let words = (g_mcry.rate_hz * (if g_mcry.stereo { 2 } else { 1 })) as i64;
+    g_dma_credit = min(g_dma_credit + ticks * words, 4 * WORD_COST);
+}
+
+fn take_dma_word() -> bool {
+    if g_dma_credit < WORD_COST { return false; }
+    g_dma_credit -= WORD_COST;
+    return true;
+}
+
 fn set_enabled(on: bool) { g_on = on; }
 fn enabled() -> bool { return g_on; }
 
@@ -48,18 +65,24 @@ fn clear_buf() {
 
 fn power_on() {
     g_mcry = Device {};
+    g_dma_credit = 0;
     y288::power_on(g_mcry.fm, true, MCR_VOL);
 }
 
 fn apply_mu4_cmd(val: u8) {
     g_mcry.mu4_cmd = val;
-    // Bit 1 = stereo (0 = mono, 1 = stereo); bits 3..2 = rate selector
+    // Bit 1 = stereo (0 = mono, 1 = stereo). Bits 5..4 choose the clock, and
+    // bit 7 the whole of it, or else half. The rates are those for which
+    // PCM8PP.X 0.83d writes each value ($9F = 32 kHz, $AF = 44.1 kHz,
+    // $BF = 48 kHz, $1F..$3F = half of those).
     g_mcry.stereo = (val & 0x02) != 0;
-    let rsel = (val >> 2) & 3;
-    if rsel == 0 { g_mcry.rate_hz = 44100; }
-    else if rsel == 1 { g_mcry.rate_hz = 48000; }
-    else if rsel == 2 { g_mcry.rate_hz = 32000; }
-    else { g_mcry.rate_hz = 22050; }
+    let csel = (val >> 4) & 3;
+    var whole: i32 = 44100;
+    if csel == 1 { whole = 32000; }
+    else if csel == 3 { whole = 48000; }
+    // With no clock chosen nothing is known: keep the rate of power on.
+    if csel == 0 || (val & 0x80) != 0 { g_mcry.rate_hz = whole; }
+    else { g_mcry.rate_hz = whole / 2; }
 }
 
 fn push_stereo(r: i16, l: i16) {

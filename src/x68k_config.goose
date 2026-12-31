@@ -14,8 +14,9 @@ let ::GUI_SCALE = 1;
 let ::GUI_WIDTH = 2;
 let ::GUI_AHEAD = 3;   // ウィンドウで先読みして見せるフレーム数 (0 で使わない)
 let ::GUI_CPU = 4;     // CPU メニュー: 68000 (X68000)、68030 か 68040 (X68030)
+let ::GUI_MERCURY = 5; // 拡張メニュー: Mercury Unit を付ける (1) か付けない (0) か
 let ::AHEAD_SHOW_MAX = 4;
-let INT_COUNT = 5;
+let INT_COUNT = 6;
 let ::GUI_BIOS = 0;
 let ::GUI_FD0 = 1;
 let ::GUI_FD1 = 2;
@@ -25,12 +26,12 @@ let CONFIG_FILE = "arcl_windows_x68k_goose.ini";
 let MAX_FILE_BYTES = 16383;   // これより後ろは読まない
 let PATH_BYTES = 781;         // Win32 の MAX_PATH (260) 文字を UTF-8 にした長さ + 1 (Linux も同じ上限)
 let CLOCKS: i32[11] = [10, 16, 25, 33, 50, 66, 75, 100, 150, 200, 250];
-let INT_KEYS: const u8[:][INT_COUNT] = ["clock_mhz", "scale", "screen_width", "run_ahead", "cpu"];
+let INT_KEYS: const u8[:][INT_COUNT] = ["clock_mhz", "scale", "screen_width", "run_ahead", "cpu", "mercury"];
 let PATH_KEYS: const u8[:][4] = ["bios_dir", "fd0", "fd1", "hdd"];
 
 struct Settings {
     enabled: bool = false,                   // ファイルへ書く (ウィンドウで起動したときだけ)
-    values: i32[INT_COUNT] = [10, 1, 768, 0, 68000], // GUI_CLOCK、GUI_SCALE、GUI_WIDTH、GUI_AHEAD、GUI_CPU
+    values: i32[INT_COUNT] = [10, 1, 768, 0, 68000, 0], // GUI_CLOCK、GUI_SCALE、GUI_WIDTH、GUI_AHEAD、GUI_CPU、GUI_MERCURY
     paths: u8[..PATH_BYTES][4] = [[]; 4],    // GUI_BIOS、GUI_FD0、GUI_FD1、GUI_HDD (絶対パス)
 }
 
@@ -53,6 +54,8 @@ fn set_int(key: i32, value: i32) -> bool {
         ok = value >= 0 && value <= AHEAD_SHOW_MAX;
     } else if key == GUI_CPU {
         ok = value == 68000 || value == 68030 || value == 68040;
+    } else if key == GUI_MERCURY {
+        ok = value == 0 || value == 1;
     }
     if ok { g_settings.values[key] = value; }
     return ok;

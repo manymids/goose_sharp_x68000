@@ -519,6 +519,29 @@ int c_take_cpu_request(void) {
     return r;
 }
 
+/* Mercury Unit menu: the frontend tells the host whether the unit is attached and whether it may be
+ * changed now; a pick waits for the frontend. */
+int g_mercury_on = 0;
+int g_mercury_switchable = 0;
+static int g_mercury_request = -1;
+
+void c_set_mercury_menu(int on, int switchable) {
+    g_mercury_on = on != 0;
+    g_mercury_switchable = switchable != 0;
+    g_mercury_request = -1;
+    host_mercury_changed();
+}
+
+void mercury_toggle_request(void) {
+    if (g_mercury_switchable) g_mercury_request = !g_mercury_on;
+}
+
+int c_take_mercury_request(void) {
+    int r = g_mercury_request;
+    g_mercury_request = -1;
+    return r;
+}
+
 int win32_ui_get_command(void) {
     int cmd = g_pending_cmd;
     g_pending_cmd = 0;

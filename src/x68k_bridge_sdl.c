@@ -214,6 +214,7 @@ bool c_host_mouse(int32_t *dx, int32_t *dy, int32_t *buttons) {
 void host_cpu_clock_changed(void) {}
 void host_run_ahead_changed(void) {}
 void host_cpu_choice_changed(void) {}   /* no menu: the CPU comes from --cpu or the INI */
+void host_mercury_changed(void) {}      /* no menu: --mercury or the INI */
 
 #ifdef X68K_NO_SDL
 

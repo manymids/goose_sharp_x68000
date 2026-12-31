@@ -53,4 +53,10 @@ void host_cpu_clock_changed(void);
 void host_run_ahead_changed(void);
 void host_cpu_choice_changed(void);
 
+/* The Mercury Unit menu item. A pick goes through mercury_toggle_request. */
+extern int g_mercury_on;
+extern int g_mercury_switchable;
+void mercury_toggle_request(void);
+void host_mercury_changed(void);
+
 #endif

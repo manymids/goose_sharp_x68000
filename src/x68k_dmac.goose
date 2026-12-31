@@ -30,6 +30,7 @@ struct X68kDMAChannel {
 
 type ::X68kDMAChannel = dmac::X68kDMAChannel;
 
+let ::DMA_CER_TIMING: u8 = 0x02; // Operation timing error
 let ::DMA_CSR_COC: u8 = 0x80; // Channel Operation Complete
 let ::DMA_CSR_BTC: u8 = 0x40; // Block Transfer Complete
 let ::DMA_CSR_ERR: u8 = 0x10; // Error
@@ -155,6 +156,13 @@ fn write_ccr(c: X68kDMAChannel&, data: u8) {
     }
 }
 
+// CNT without STR books a next block, which only a running channel whose last one has been seen
+// takes. Otherwise the HD63450 ends the channel with an operation timing error.
+fn late_continue(c: X68kDMAChannel&, data: u8) -> bool {
+    return (data & DMA_CCR_CNT) != 0 && (data & (DMA_CCR_STR | DMA_CCR_SAB)) == 0
+        && ((c.csr & DMA_CSR_ACT) == 0 || (c.csr & DMA_CSR_BTC) != 0);
+}
+
 fn write(dmac: X68kDMAC&, addr: u32, data: u8) {
     let ch_idx = ((addr >> 6) & 3) as i64;
     let reg = addr & 0x3F;
@@ -169,7 +177,18 @@ fn write(dmac: X68kDMAC&, addr: u32, data: u8) {
     } else if reg == 0x06 {
         c.scr = data;
     } else if reg == 0x07 {
-        write_ccr(c, data);
+        // Only channel 2 so far: the other channels are not checked against this rule.
+        if ch_idx == 2 && late_continue(c, data) {
+            c.csr = (c.csr & ~DMA_CSR_ACT) | DMA_CSR_COC | DMA_CSR_ERR;
+            c.cer = DMA_CER_TIMING;
+            c.ccr = data & ~DMA_CCR_CNT;
+            if (data & DMA_CCR_INT) != 0 {
+                dmac.int_ch = 3; // 1-based
+                dmac.int_pending = true;
+            }
+        } else {
+            write_ccr(c, data);
+        }
     } else if reg == 0x0A {
         c.mtc = (c.mtc & 0x00FF) | ((data as u16) << 8);
     } else if reg == 0x0B {
