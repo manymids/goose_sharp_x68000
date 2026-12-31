@@ -101,6 +101,8 @@ struct M68kMMU {
     wait40: i32 = 0,
     // DMA が CPU から取った時間のうち、まだ CPU に払わせていない分 (1/40 サイクル単位)。
     dma_steal40: i32 = 0,
+    // 68030 で払った待ちの、1 サイクルに満たない残り (1/40 サイクル単位)。
+    dma_steal30_rem: i32 = 0,
     // メイン RAM のこの番地未満はスーパーバイザ専用 ($E86001、8 KB 単位)。
     svs_limit: u32 = 0x2000,
     // $EAFF81-$EAFF89: $200000 から 256 KB ごとのスーパーバイザ専用ブロック (添字 = 番地 >> 18)。
@@ -456,6 +458,19 @@ fn pay_dma_steal(mmu: M68kMMU&) {
     let t = min(mmu.dma_steal40, 80);
     mmu.wait40 += t;
     mmu.dma_steal40 -= t;
+}
+
+// 68030 (25 MHz) の分。68030 にはバスのウェイトの仕組みがないので、払うサイクルを返す。
+// XEiJ 0.26.10.08 の X68030 では、ADPCM の 1 バイトで CPU が 24.2 サイクル (68000 の 12.1 の 2 倍)
+// 待つので、68000 の値を 2 倍して払う。1 命令に 4 サイクルまで。
+fn take_dma_steal030(mmu: M68kMMU&) -> i32 {
+    if mmu.dma_steal40 <= 0 { return 0; }
+    let t = min(mmu.dma_steal40, 80);
+    mmu.dma_steal40 -= t;
+    mmu.dma_steal30_rem += t * 2;
+    let cycles = mmu.dma_steal30_rem / 40;
+    mmu.dma_steal30_rem -= cycles * 40;
+    return cycles;
 }
 
 // 68000 の X68000 で CPU のバスアクセス 1 回ごとのウェイト (1/40 サイクル単位。XEiJ mpuSetWait、

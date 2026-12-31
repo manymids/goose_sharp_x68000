@@ -259,7 +259,15 @@ fn test_adpcm_dma_steal() {
     mmu::pay_dma_steal(g_mmu);
     check_eq("DMA steal: 2 cycles at most an instruction", (g_mmu.wait40 - w) as u32, 80);
     check_eq("DMA steal: the rest is owed", g_mmu.dma_steal40 as u32, 404);
+    // 68030 は 1 バイトに 24.2 サイクル。1 命令に 4 サイクルまでずつ。
+    g_mmu.dma_steal40 = 484;
+    g_mmu.dma_steal30_rem = 0;
+    var paid = 0;
+    for _ in 7 { paid += mmu::take_dma_steal030(g_mmu); }
+    check_eq("DMA steal on the 68030: 4 cycles at most an instruction", paid as u32, 24);
+    check_eq("DMA steal on the 68030: the part of a cycle stays", g_mmu.dma_steal30_rem as u32, 8);
     g_mmu.dma_steal40 = 0;
+    g_mmu.dma_steal30_rem = 0;
 }
 
 fn test_control_and_memory() {
