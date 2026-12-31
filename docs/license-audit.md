@@ -37,3 +37,11 @@
 3. `port-arcl-features`（と このブランチ）を `main` に入れるか。
 4. XEiJ の名前を挙げた計算をそのままにするか、公開の 68000 の資料から書き直すか。
 5. README の 68040 の節の古い記述（1 章の 9）を直すか。
+
+## 4. 決まったこと（2026-12-31、Kato）
+
+1. ライセンスは GPL-2.0-or-later。README と `THIRD_PARTY_NOTICES.md` に書いた。`LICENSE` は第 2 版の全文のまま。arcl_windows_x68k で足した部分（Sylvia・Olivia・X68030 の機械）も、作者がこのプロジェクトでは GPL-2.0-or-later とした。
+2. 「クリーンルーム」は使わず「仕様をもとに書き直した」と書く。表記、README、各ソースの先頭、`COMPAT_REPORT.md`、`tools/*.py` の説明を直した。
+3. `port-arcl-features` と このブランチを `main` に入れる。
+4. XEiJ の名前を挙げた計算はそのまま残す（「動きを合わせた参照先」として表示）。
+5. README の 68040 の節を直した。`src/m40_softfloat.goose` の割り算と平方根は、unnormal を正規化してから決まった回数で計算するので止まらない（1/0.5 と sqrt(0.5) を unnormal の入力で計算し、終わることと値を確かめた）。

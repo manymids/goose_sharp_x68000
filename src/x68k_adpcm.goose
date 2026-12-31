@@ -1,7 +1,7 @@
 // OKI MSM6258V 4-bit ADPCM decoder and resampler for X68000.
 //
-// Clean-room Goose implementation written from the OKI MSM6258V datasheet
-// and X68000 hardware specifications (GPLv2).
+// Goose implementation rewritten from the OKI MSM6258V datasheet
+// and X68000 hardware specifications (GPL-2.0-or-later).
 
 namespace adpcm;
 

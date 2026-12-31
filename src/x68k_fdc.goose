@@ -1,7 +1,7 @@
 // NEC uPD72065 Floppy Disk Controller (FDC) for X68000.
 //
-// Clean-room Goose implementation written from the NEC uPD72065 datasheet
-// and X68000 hardware specifications (GPLv2).
+// Goose implementation rewritten from the NEC uPD72065 datasheet
+// and X68000 hardware specifications (GPL-2.0-or-later).
 
 import .x68k_disk;
 

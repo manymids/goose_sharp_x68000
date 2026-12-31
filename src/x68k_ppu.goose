@@ -1,7 +1,7 @@
 // Sharp X68000 Video Compositor (CRTC + Video Controller + Cynthia Sprite/BG).
 //
-// Clean-room Goose implementation written from the X68000 hardware
-// specifications (CRTC, VICON $E82000-$E82600, Cynthia $EB0000-$EBFFFF) (GPLv2).
+// Goose implementation rewritten from the X68000 hardware
+// specifications (CRTC, VICON $E82000-$E82600, Cynthia $EB0000-$EBFFFF) (GPL-2.0-or-later).
 
 import .m68k_mmu;
 

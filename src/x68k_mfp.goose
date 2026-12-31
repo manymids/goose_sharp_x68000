@@ -1,7 +1,7 @@
 // Motorola MC68901 Multi-Function Peripheral (MFP) for X68000.
 //
-// Clean-room Goose implementation written from the Motorola MC68901 datasheet
-// and X68000 hardware specifications (GPLv2).
+// Goose implementation rewritten from the Motorola MC68901 datasheet
+// and X68000 hardware specifications (GPL-2.0-or-later).
 
 namespace mfp;
 

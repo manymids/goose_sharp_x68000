@@ -1,7 +1,7 @@
 // Mercury Unit (PCM + MU4 control + YMF288 FM/SSG) at $ECC000-$ECDFFF.
 //
-// Clean-room Goose implementation written from the Mercury Unit / MU4
-// hardware register specification and paired with clean-room YMF288 (GPLv2).
+// Goose implementation rewritten from the Mercury Unit / MU4
+// hardware register specification and paired with the rewritten YMF288 (GPL-2.0-or-later).
 
 import std;
 import .x68k_ymf288;

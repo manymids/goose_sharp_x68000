@@ -1,7 +1,7 @@
-# Goose Sharp X68000（GPLv2 クリーンルーム版）互換検証レポート
+# Goose Sharp X68000（GPL 化のための書き直し版）互換検証レポート
 
 - 検証日：2026-12-30
-- 対象ビルド：`arcl_windows_x68k_goose.exe` / `test_core.exe`（GPLv2 クリーンルーム置換後）
+- 対象ビルド：`arcl_windows_x68k_goose.exe` / `test_core.exe`（GPL 化のための書き直しの後）
 - 正本（オラクル）：`E:\OSS\goose\arcl_windows_x68k\windows\build\arcl_windows_x68k.exe`（px68k ARCL）
 - 検証スクリプト：`tools/compat_suite.py`
 
@@ -52,7 +52,7 @@
 | SION II (`OH10_5.XDF`) | −21.49 dB (+0.0045) | −18.89 dB (−0.3708) | **0.8282** | ΔAC = −2.60 dB（正本は MSM6258 の DC オフセット大） |
 | 超連射68K (`CH68_101.2HD`・ショット連射) | −23.30 dB (−0.0004) | −10.19 dB (−0.2286) | **0.9015** | 無音区間 −140.0 dB（完全無音）、Ch3 ADPCM 正常 |
 
-## 4. 68030 / 68040（SoftFloat クリーンルーム置換）・SCSI 起動
+## 4. 68030 / 68040（SoftFloat の書き直し）・SCSI 起動
 
 | テスト項目 | 結果 | 詳細 |
 |---|---|---|
