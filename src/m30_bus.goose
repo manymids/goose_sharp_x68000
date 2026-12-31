@@ -3,13 +3,16 @@
 // arcl_windows_x68k の X68030 (px68k の mem_wrap.c、Musashi の 68030) と同じ振る舞いにしてある:
 //   - 番地は 24 ビットで見る。--ext-mem のときだけ、$01000000 から 16 MB の拡張 RAM (TS-6BE16) を
 //     32 ビットの番地で見て、それ以外の番地は 24 ビットに折り返す。
-//   - バスエラーになるのは、メイン RAM の大きさを超えた $C00000 未満の番地だけ。応答しない機器は 0 を返す。
+//   - バスエラーになるのは、メイン RAM の大きさを超えた $C00000 未満の番地と、$E80000-$EFFFFF の応答しない
+//     I/O の番地 (68000 と同じ表、m68k_mmu の bus_error8)。XEiJ の X68030 と同じ。MIDI ボード ($EAFA00) などを
+//     バスエラーで探すソフト (ZMUSIC 2 など) は、ここが 0 を返すとボードがあると思って止まる。
 //   - TVRAM は CRTC R21 ($E8002B) の bit 4-7 が立つまで閉じている。閉じている間の読み書きは捨て、
 //     IPL の初期化の途中 ($FF1740-$FF1750、または $000CBC が $10) ならアドレスエラーにする。
 //   - $FC0000-$FDFFFF は ROM30 (内蔵 SCSI の ROM)、$FA0000-$FAFFFF は IPL ROM の $FF0000 の写し。
-//     外付け SCSI の ROM ($EA0000) はない。ROM への書き込みは捨てる (arcl は ROM の中身を書き換える)。
+//     外付け SCSI の ROM ($EA0000) はない (読むとバスエラー)。ROM への書き込みは捨てる (arcl は ROM の中身を書き換える)。
 //   - $E96000-$E9601F の SASI はない。$E96020-$E9603F は内蔵 SCSI (x68k_spc030、M68kMMU が受け持つ)。
-//   - 16 / 32 ビットの読み書きはバイトに分けて機器へ届ける。途中で失敗したら残りは捨てる。
+//   - 16 / 32 ビットの読み書きはバイトに分けて機器へ届ける。途中で失敗したら残りは捨てる。8 ビットの I/O ポートへの
+//     偶数番地のワードは奇数番地のバイトだけに届く (68000 と同じ)。
 //
 // バスの失敗は記録しておき、m30_cpu が命令の終わりで例外にする。失敗のあとの読み書きは捨てる。
 
@@ -79,6 +82,8 @@ fn blocked(m: M68kMMU&, x: u32, write: bool) -> bool {
         if tvram_gate_aerr(m) { raise30(2, x, write); }
         return true;
     }
+    // 応答しない I/O の番地はバスエラー。ROM ($F00000 以上) への書き込みは今までどおり捨てる。
+    if x >= 0xE80000 && x < 0xF00000 && m.bus_error8(x, write) { raise30(1, x, write); return true; }
     return false;
 }
 
@@ -88,7 +93,6 @@ fn rd_byte(m: M68kMMU&, a: u32) -> u32 {
     if blocked(m, x, false) { return 0; }
     if x < 0xC00000 { return x68k_ram_read(x as! i32); }
     if x >= 0xFE0000 { return x68k_ipl_read((x - 0xFE0000) as! i32); }
-    if x >= 0xEA0000 && x < 0xEA2000 { return 0xFF; }
     if x >= 0xFA0000 && x < 0xFB0000 { return x68k_ipl_read((x - 0xFA0000 + 0x10000) as! i32); }
     if x >= 0xFC0000 && x < 0xFE0000 { return g_rom30[(x - 0xFC0000) as i64]; }
     return m.read8_bus(x);
@@ -101,6 +105,21 @@ fn wr_byte(m: M68kMMU&, a: u32, v: u32) {
     if x < 0xC00000 { x68k_ram_write(x as! i32, (v & 0xFF) as! u8); return; }
     if x >= 0xFA0000 { return; } // ROM
     m.write8_bus(x, (v & 0xFF) as! u8);
+}
+
+// 8 ビットの I/O ポート ($E86000-$E9DFFF) への偶数番地のワードの読み書きは、68000 と同じく奇数番地の
+// バイトだけに届く (上のバイトは $FF)。偶数番地のバイトを単独で読み書きしたときだけバスエラーになる。
+inline fn port_word(a: u32) -> bool {
+    return (a & 1) == 0 && !ext_hit(a) && mmu::byte_port(a & 0xFFFFFF);
+}
+fn rd_word(m: M68kMMU&, a: u32) -> u32 {
+    if port_word(a) { return 0xFF00 | rd_byte(m, a + 1); }
+    return (rd_byte(m, a) << 8) | rd_byte(m, a + 1);
+}
+fn wr_word(m: M68kMMU&, a: u32, v: u32) {
+    if port_word(a) { wr_byte(m, a + 1, v); return; }
+    wr_byte(m, a, v >> 8);
+    wr_byte(m, a + 1, v);
 }
 
 // メイン RAM の中に収まる読み書きは、バイトに分けずに済ませる。
@@ -119,8 +138,7 @@ fn bus_r16(m: M68kMMU&, a: u32) -> u32 {
     if g_bus_fault.kind == 0 && in_ram(a, 2) {
         v = x68k_ram_read16(a as! i32);
     } else {
-        v = rd_byte(m, a) << 8;
-        v |= rd_byte(m, a + 1);
+        v = rd_word(m, a);
     }
     if g_break_watch_on { brk::note(a, 2, v, false, m.inst_pc); }
     return v;
@@ -131,10 +149,8 @@ fn bus_r32(m: M68kMMU&, a: u32) -> u32 {
     if g_bus_fault.kind == 0 && in_ram(a, 4) {
         v = x68k_ram_read32(a as! i32);
     } else {
-        v = rd_byte(m, a) << 24;
-        v |= rd_byte(m, a + 1) << 16;
-        v |= rd_byte(m, a + 2) << 8;
-        v |= rd_byte(m, a + 3);
+        v = rd_word(m, a) << 16;
+        v |= rd_word(m, a + 2);
     }
     if g_break_watch_on { brk::note(a, 4, v, false, m.inst_pc); }
     return v;
@@ -148,17 +164,14 @@ fn bus_w8(m: M68kMMU&, a: u32, v: u32) {
 fn bus_w16(m: M68kMMU&, a: u32, v: u32) {
     if g_break_watch_on { brk::note(a, 2, v & 0xFFFF, true, m.inst_pc); }
     if g_bus_fault.kind == 0 && in_ram(a, 2) { x68k_ram_write16(a as! i32, (v & 0xFFFF) as! u16); return; }
-    wr_byte(m, a, v >> 8);
-    wr_byte(m, a + 1, v);
+    wr_word(m, a, v);
 }
 
 fn bus_w32(m: M68kMMU&, a: u32, v: u32) {
     if g_break_watch_on { brk::note(a, 4, v, true, m.inst_pc); }
     if g_bus_fault.kind == 0 && in_ram(a, 4) { x68k_ram_write32(a as! i32, v); return; }
-    wr_byte(m, a, v >> 24);
-    wr_byte(m, a + 1, v >> 16);
-    wr_byte(m, a + 2, v >> 8);
-    wr_byte(m, a + 3, v);
+    wr_word(m, a, v >> 16);
+    wr_word(m, a + 2, v);
 }
 
 // 命令の読み込み (ウォッチポイントは見ない)。
