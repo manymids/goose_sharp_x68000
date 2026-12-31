@@ -262,6 +262,7 @@ fn advance_clock(emu: X68kEmulator&, cycles: i32) {
     if usedclk > 0 {
         emu.mmu.mfp.step_timers(usedclk);
         emu.mmu.rtc.now += usedclk; // 0.1 us
+        mcry::dma_clock(usedclk);
     }
 }
 
@@ -490,13 +491,9 @@ fn mix_audio(emu: X68kEmulator&, samples: i32) {
     emu.mmu.adpcm.note_backlog();
     emu.mmu.fm.mix(buf[..count * 2]);
     if mcry::enabled() {
-        // Mercury Unit: FM 音源を足し、PCM を 1 サンプルずつ足す。PCM がなくなれば DMA に運ばせる
+        // Mercury Unit: FM 音源を足し、PCM を 1 サンプルずつ足す。PCM の DMA は CPU の時間で進む
         mcry::mix_fm(buf[..count * 2]);
         for i in count {
-            if mcry::pcm_empty() {
-                dmabus::exec_ch2(emu.mmu);
-                dmabus::exec_ch2(emu.mmu);
-            }
             mcry::pcm_add(buf[..count * 2], i);
         }
     }

@@ -1205,6 +1205,9 @@ fn test_config() {
     check("config: the CPU is 68000, 68030 or 68040", config::set_int(GUI_CPU, 68040) && !config::set_int(GUI_CPU, 68020) && config::int_value(GUI_CPU) == 68040);
     config::parse("[gui]\r\nversion=1\r\ncpu=68030\r\n");
     check("config: the CPU is read back", config::int_value(GUI_CPU) == 68030);
+    check("config: the Mercury Unit is off until the menu attaches it", config::int_value(GUI_MERCURY) == 0 && !config::set_int(GUI_MERCURY, 2));
+    config::parse("[gui]\r\nversion=1\r\nmercury=1\r\n");
+    check("config: the Mercury Unit is read back", config::int_value(GUI_MERCURY) == 1);
     check("config: without iplrom30.dat the X68030 cannot be picked", !m30::rom30_files_ok("no-such-folder-for-rom30"));
     // 入れたパスはその絶対パスで持つ (Windows ではそのまま、Linux では作業フォルダの下の名前になる)
     var fd1_full: u8[781] = [0; 781];
@@ -1659,8 +1662,20 @@ fn test_mercury() {
     let c1 = g_mmu.dmac.read(0xE84080) & 1;
     check("mercury: ch2 CSR bit0 toggles while idle", c0 != c1);
 
+    // $ECC091 の周波数: PCM8PP.X が各周波数で書く値
+    g_mmu.write8(0xECC091, 0xAF);
+    g_mmu.write16(0xECC080, 0x1000);
+    g_mmu.write16(0xECC080, 0x1000);
+    check_eq("mercury: $AF is 44.1 kHz stereo, one frame is one sample", mcry::pending_count() as u32, 1);
+    var drain: i16[2] = [0; 2];
+    mcry::pcm_add(drain[..], 0);
+    g_mmu.write8(0xECC091, 0x2F);
+    for _ in 2 { g_mmu.write16(0xECC080, 0x1000); }
+    check_eq("mercury: $2F is 22.05 kHz stereo, one frame is two samples", mcry::pending_count() as u32, 2);
+    for _ in 2 { mcry::pcm_add(drain[..], 0); }
+
     // モノラル、22.05 kHz: 1 語で 44.1 kHz の 2 サンプルになる
-    g_mmu.write8(0xECC091, 0x0C);
+    g_mmu.write8(0xECC091, 0x2D);
     g_mmu.write16(0xECC080, 0x4000);
     var buf: i16[8] = [0; 8];
     for i in 4 { mcry::pcm_add(buf[..], i); }
@@ -1673,7 +1688,12 @@ fn test_mercury() {
     x68k_ram_write16(0x5004, 0x1000);
     mercury_dma(3);
     dmabus::exec_ch2(g_mmu);
-    check("mercury: ch2 sends the whole block at once", g_mmu.dmac.ch[2].mtc == 0 && (g_mmu.dmac.ch[2].csr & 0x80) != 0);
+    check("mercury: ch2 sends nothing before the unit has played", g_mmu.dmac.ch[2].mtc == 3 && (g_mmu.dmac.ch[2].csr & 0x08) != 0);
+    for _ in 3 {
+        mcry::dma_clock(454); // 22.05 kHz モノラルの 1 語ぶん
+        dmabus::exec_ch2(g_mmu);
+    }
+    check("mercury: ch2 sends the block at the rate of the unit", g_mmu.dmac.ch[2].mtc == 0 && (g_mmu.dmac.ch[2].csr & 0x80) != 0);
     check_eq("mercury: three words queue six samples", mcry::pending_count() as u32, 6);
     var saved: u8[>..] = [];
     mcry::save_into(saved);

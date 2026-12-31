@@ -248,6 +248,20 @@ fn switch_cpu(emu: X68kEmulator&, choice: i32) -> bool {
     return true;
 }
 
+// 拡張メニューで Mercury Unit を付け外しする。電源を入れ直すのと同じで、リセットして再開する。
+// 付け外ししたら true。
+fn switch_mercury(emu: X68kEmulator&, request: i32) -> bool {
+    guard request >= 0 && (request != 0) != mcry::enabled() else { return false; }
+    mcry::set_enabled(request != 0);
+    mcry::power_on();
+    config::set_int(GUI_MERCURY, request);
+    config::store();
+    session::reset(emu);
+    c_set_mercury_menu(request, 1);
+    write_stderr(str("Mercury Unit: ", if request != 0 { "attached" } else { "removed" }, "\n"));
+    return true;
+}
+
 // リセットの操作 (メニュー / F5) か、起動し直しの要るディスクの出し入れがあったか。
 // emu を渡すと (ウィンドウで遊ぶとき)、State メニューもここで行う。
 fn reset_requested(emu: X68kEmulator&, with_state: bool) -> bool {
@@ -306,6 +320,7 @@ fn run_gui(emu: X68kEmulator&, screen_w: i32, screen_h: i32, scale: i32, max_fra
     print("Window opened (", screen_w, "x", screen_h, "). Close window or press ESC to exit.");
 
     c_set_cpu_choice(cpu_choice(), if m30::rom30_files_ok(g_cpu_sys_dir[..]) { 1 } else { 0 }, 1);
+    c_set_mercury_menu(if mcry::enabled() { 1 } else { 0 }, 1);
     var dumped = false;
     var pace = AheadPace { frames: c_get_run_ahead(), .. };
     var target_time_us: u64 = win32_ui_get_time_us();
@@ -318,7 +333,7 @@ fn run_gui(emu: X68kEmulator&, screen_w: i32, screen_h: i32, scale: i32, max_fra
         pump_host_mouse(emu);
         config::sync_from_host();
 
-        if switch_cpu(emu, c_take_cpu_request()) {
+        if switch_cpu(emu, c_take_cpu_request()) || switch_mercury(emu, c_take_mercury_request()) {
             win32_ui_render_fb();
             session::resume(emu, win32_ui_get_ticks_ms());
             target_time_us = win32_ui_get_time_us();
@@ -441,7 +456,8 @@ fn main() {
     if c_set_cpu_mhz(clock_mhz) == 0 {
         launch_error("--clock must be 10, 16, 25, 33, 50, 66, 75, 100, 150, 200, or 250\n");
     }
-    mcry::set_enabled(opt.mercury);
+    // ウィンドウで遊ぶときは、--mercury がなくても拡張メニューで付けていれば付ける (INI の mercury)。
+    mcry::set_enabled(opt.mercury || (gui_preferences && config::int_value(GUI_MERCURY) == 1));
     g_machine030 = opt.machine030;
     g_mpu040 = opt.machine030 && opt.mpu040;
     g_m30_ext_on = opt.machine030 && opt.ext_mem;

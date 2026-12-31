@@ -381,6 +381,19 @@ void host_cpu_choice_changed(void) {
     cpu_choice_check_menu();
 }
 
+/* Expansion menu: 951 Mercury Unit, checked while attached. */
+static HMENU g_expansion_menu = NULL;
+
+static void mercury_check_menu(void) {
+    if (!g_expansion_menu) return;
+    EnableMenuItem(g_expansion_menu, 951, MF_BYCOMMAND | (g_mercury_switchable ? MF_ENABLED : MF_GRAYED));
+    CheckMenuItem(g_expansion_menu, 951, MF_BYCOMMAND | (g_mercury_on ? MF_CHECKED : MF_UNCHECKED));
+}
+
+void host_mercury_changed(void) {
+    mercury_check_menu();
+}
+
 void c_startup_error(void) {
     MessageBoxA(NULL, "Could not load the X68000 BIOS.\nPlace iplrom.dat (128 KiB) and cgrom.dat (768 KiB) in .\\keropi\nrelative to the working directory, or pass --system-dir PATH.\nSee README.md for setup.",
                 "Goose X68000 - BIOS setup", MB_OK | MB_ICONERROR);
@@ -397,6 +410,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             }
             if (id >= 901 && id <= 903) {
                 cpu_choice_request(id - 901);
+                return 0;
+            }
+            if (id == 951) {
+                mercury_toggle_request();
                 return 0;
             }
             if (id >= 601 && id <= 605) {
@@ -739,6 +756,10 @@ bool win32_ui_init(X68kByteView title_bytes, int w, int h, int scale) {
     AppendMenuA(g_cpu_menu, MF_STRING, 902, "68&030 (X68030)");
     AppendMenuA(g_cpu_menu, MF_STRING, 903, "68&040 (X68030 + 68040)");
     AppendMenuA(hMenuBar, MF_POPUP, (UINT_PTR)g_cpu_menu, "C&PU");
+    g_expansion_menu = CreatePopupMenu();
+    AppendMenuA(g_expansion_menu, MF_STRING, 951, "&Mercury Unit (PCM, FM)");
+    AppendMenuA(hMenuBar, MF_POPUP, (UINT_PTR)g_expansion_menu, "E&xpansion");
+    mercury_check_menu();
     cpu_choice_check_menu();
 
     // Run-ahead: show the screen N frames ahead to cut input lag
@@ -883,6 +904,7 @@ void win32_ui_destroy(void) {
     }
     g_clock_menu = NULL;
     g_cpu_menu = NULL;
+    g_expansion_menu = NULL;
     g_ahead_menu = NULL;
     g_mouse_menu = NULL;
     g_mouse_captured = false;

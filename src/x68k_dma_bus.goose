@@ -149,9 +149,13 @@ fn exec_ch2(mmu: M68kMMU&) {
     let mem_to_dev = (c.ocr & 0x80) == 0;
     let size = (c.ocr >> 4) & 3;
     let step: u32 = if size == 1 { 2 } else if size == 2 { 4 } else { 1 };
-    let burst = (c.ocr & 3) == 2; // Mercury external request sends whole block at once; auto-request steps 1 per CPU instruction
+    let burst = (c.ocr & 3) == 2; // an external request may send more than one; auto-request steps 1 per CPU instruction
+    // PCM goes at the rate the Mercury Unit plays it. A driver books the next
+    // block while this one still runs.
+    let paced = burst && mem_to_dev && (c.dar & 0x00FFFFF0) == 0x00ECC080;
 
     while c.mtc > 0 && dmac::running(c) {
+        if paced && !mcry::take_dma_word() { break; }
         if step == 4 {
             if mem_to_dev {
                 let v = mmu.read32(c.mar);
