@@ -1545,6 +1545,13 @@ fn exec_op5(cpu: M68kCPU&, mmu: M68kMMU&, op: u16) -> i32 {
     return addq_cycles(size, mode, reg);
 }
 
+// 8 ビットの変位で分岐したとき、68000 は先読みしていた 1 ワードを捨てて、分岐先から 2 ワード読み直す
+// (10(2/0))。命令語として読む 1 ワードのほかに 1 回ぶんのバスのウェイト (メイン RAM なら DRAM
+// リフレッシュの 1/8 サイクル) を足す。XEiJ と同じ数え方 (16 ビットの変位、JMP、RTS などは差がない)。
+fn short_branch_refill(mmu: M68kMMU&, target: u32) {
+    if mmu.cpu_access { mmu.wait40 += mmu::bus_wait40(target & ADDR_MASK); }
+}
+
 // BRA / BSR / Bcc。変位が 0 なら、続く 1 ワードが 16 ビットの変位。
 fn exec_branch(cpu: M68kCPU&, mmu: M68kMMU&, op: u16) -> i32 {
     let cond: i32 = (op >> 8) & 0x0F;
@@ -1559,16 +1566,19 @@ fn exec_branch(cpu: M68kCPU&, mmu: M68kMMU&, op: u16) -> i32 {
     let word_disp = (op & 0xFF) == 0;
     if cond == 0 { // BRA
         cpu.pc = target;
+        if !word_disp { short_branch_refill(mmu, target); }
         return 10;
     }
     if cond == 1 { // BSR
         push32(cpu, mmu, cpu.pc);
         cpu.pc = target;
+        if !word_disp { short_branch_refill(mmu, target); }
         return 18;
     }
     // Bcc
     if cpu.check_condition(cond) {
         cpu.pc = target;
+        if !word_disp { short_branch_refill(mmu, target); }
         return bcc_cycles(word_disp, true);
     }
     return bcc_cycles(word_disp, false);

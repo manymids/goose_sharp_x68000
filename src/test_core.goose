@@ -227,6 +227,21 @@ fn test_shifts_and_unary() {
     check_ccr("CLR sets Z", SR_Z);
 }
 
+// 8 ビットの変位で分岐すると、先読みの読み直しで 1 回ぶんのリフレッシュのウェイト (1/8 サイクル) が増える。
+// XEiJ と同じく BRA.S 自身へのループは 8 回で 80 + 2 サイクル (命令語 1 回 + 読み直し 1 回)、BRA.W も 82。
+fn test_short_branch_refresh() {
+    fresh();
+    poke(CODE, [0x60FE]);
+    var cyc: i32 = 0;
+    for _ in 8 { cyc += m68k::step(g_cpu, g_mmu); }
+    check_eq("BRA.S to itself: 8 runs take 82 cycles", cyc as u32, 82);
+    fresh();
+    poke(CODE, [0x6000, 0xFFFE]);
+    cyc = 0;
+    for _ in 8 { cyc += m68k::step(g_cpu, g_mmu); }
+    check_eq("BRA.W to itself: 8 runs take 82 cycles", cyc as u32, 82);
+}
+
 fn test_control_and_memory() {
     // MOVEQ #3,D0 / MOVEQ #0,D1 / loop: ADDQ.L #1,D1 / DBRA D0,loop
     run([0x7003, 0x7200, 0x5281, 0x51C8, 0xFFFC], 10);
@@ -1812,6 +1827,7 @@ fn main() {
     test_arithmetic();
     test_shifts_and_unary();
     test_control_and_memory();
+    test_short_branch_refresh();
     test_exceptions();
     test_input();
     test_fdc_tables();
