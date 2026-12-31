@@ -341,3 +341,14 @@ fn capture_stop(path: const u8[:]) -> bool, i64, bool, i32, bool {
     }
     return ok, n, g_capture.truncated, peak, peak < SILENCE_PEAK;
 }
+
+// 録音の中で振幅が無音の閾値 (SILENCE_PEAK) を最初に超えたサンプル (左右で 1) の番号。無ければ -1。
+fn first_sound_sample() -> i64 {
+    let n = g_capture.frames;
+    for i in n {
+        let l = abs(g_capture_buf[i * 2] as i32);
+        let r = abs(g_capture_buf[i * 2 + 1] as i32);
+        if l >= SILENCE_PEAK || r >= SILENCE_PEAK { return i; }
+    }
+    return -1;
+}

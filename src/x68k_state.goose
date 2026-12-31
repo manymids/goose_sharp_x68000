@@ -130,10 +130,13 @@ struct X68kCheckpoint {
 type ::X68kCheckpoint = state::X68kCheckpoint;
 
 // g_checkpoints の並び: セーブスロット、名前付きスナップショット、巻き戻しリングの順。
-let ::SAVE_SLOTS = 10;
+let ::SAVE_SLOTS = 11;
 let ::SNAPSHOT_SLOTS = 32;
 let ::REWIND_SLOTS = 8;
-let ::CHECKPOINT_SLOTS = 50; // 上の 3 つの合計
+let ::CHECKPOINT_SLOTS = 51; // 上の 3 つの合計
+// ARCL の arcl_save_state / arcl_load_state がファイルとの間で状態を受け渡すときだけ使うスロット。
+// 使い終わったら捨てる (メモリに残さない)。0-9 はウィンドウの State メニューと古い整数スロットのもの。
+let ::ARCL_FILE_SLOT = 10;
 
 var ::g_checkpoints: X68kCheckpoint[CHECKPOINT_SLOTS] = [X68kCheckpoint {}; CHECKPOINT_SLOTS];
 

@@ -31,6 +31,10 @@ struct Hit {
     value: u8 = 0,
     is_write: bool = false,
     length: u32 = 0,
+    // アクセス全体 (ARCL の break の address / size / value)。address と value は範囲に入った最初のバイト。
+    access_address: u32 = 0,
+    access_size: u32 = 0,
+    access_value: u32 = 0,
 }
 
 var ::g_breaks: brk::Entry[BREAK_MAX] = [brk::Entry {}; BREAK_MAX];
@@ -129,7 +133,7 @@ fn note(a: u32, size: u32, value: u32, write: bool, pc: u32) {
                 let shift = ((size - 1 - k) * 8);
                 let byte = ((value >> shift) & 0xFF) as u8;
                 g_break_hit = Hit { pending: true, id: e.id, kind: e.kind, pc: pc & 0x00FFFFFF, address: at, value: byte,
-                    is_write: write, length: e.length };
+                    is_write: write, length: e.length, access_address: a & 0x00FFFFFF, access_size: size, access_value: value };
                 return;
             }
         }

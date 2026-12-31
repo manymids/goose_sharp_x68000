@@ -98,8 +98,9 @@ fn extract_json_bool(obj: const u8[:], key: const u8[:], default_val: bool) -> b
     return default_val;
 }
 
-// 番地や値を表す文字列を XEiJ と同じ規則で読む。"0x" か "$" で始まる、"h" で終わる、
-// または a-f を含むなら 16 進、それ以外は 10 進 (負数は 32 bit の 2 の補数)。
+// 番地や値を表す文字列を読む (ARCL 仕様 12.4)。"0x" / "0X" / "$" で始まるか "h" / "H" で終わる 16 進だけを受ける。
+// どちらも無い文字列は、10 進とも 16 進とも読まずに誤りとする (実装によって読み方が違うと、黙って別の番地になるため)。
+// 値の数そのものは JSON の数で渡す。
 fn parse_addr_text(text: const u8[:]) -> u32, bool {
     var lo: i64 = 0;
     var hi: i64 = text.len;
@@ -115,18 +116,9 @@ fn parse_addr_text(text: const u8[:]) -> u32, bool {
     } else if hi - lo >= 1 && (text[hi - 1] == 'h' || text[hi - 1] == 'H') {
         hex = true;
         hi -= 1;
-    } else {
-        for c in text[lo..hi] {
-            if (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') { hex = true; }
-        }
     }
-    var negative = false;
-    if !hex && lo < hi && text[lo] == '-' {
-        negative = true;
-        lo += 1;
-    }
-    if lo >= hi { return 0, false; }
-    let base: u64 = if hex { 16 } else { 10 };
+    if !hex || lo >= hi { return 0, false; }
+    let base: u64 = 16;
     var n: u64 = 0;
     for c in text[lo..hi] {
         var digit: i32 = -1;
@@ -137,7 +129,7 @@ fn parse_addr_text(text: const u8[:]) -> u32, bool {
         n = n * base + (digit as u64);
         if n > 0xFFFFFFFF { return 0, false; }
     }
-    return if negative { (0x100000000 - n) as! u32 } else { n as u32 }, true;
+    return n as u32, true;
 }
 
 // 番地や値の引数。JSON の数値でも、上の規則の文字列でもよい。
@@ -160,4 +152,58 @@ fn json_addr_parse(obj: const u8[:], key: const u8[:]) -> u32, bool, bool {
 fn extract_json_addr(obj: const u8[:], key: const u8[:], default_val: u32) -> u32 {
     let v, present, valid = json_addr_parse(obj, key);
     return if present && valid { v } else { default_val };
+}
+
+// 値の JSON の型。
+fn json_kind(value: const u8[:]) -> u8 {
+    if value.len == 0 { return 0; }
+    let c = value[0];
+    if c == '"' { return 's'; }
+    if c == '{' { return 'o'; }
+    if c == '[' { return 'a'; }
+    if c == 't' || c == 'f' { return 'b'; }
+    if c == 'n' { return 'n'; }
+    if starts_number(value) { return 'i'; }
+    return 0;
+}
+
+fn whole_number(value: const u8[:]) -> bool {
+    guard starts_number(value) else { return false; }
+    var r = json::reader(value);
+    let v = json::read_number(r);
+    return r.error.len == 0 && is_whole(v);
+}
+
+// 仕様 12.1: 型の違う引数は JSON-RPC の -32602。ARCL の引数のうち型の決まっているものを調べ、
+// 違うものがあれば、その説明を bad に書いて true。知らない名前は調べない。
+fn arg_type_error(args: const u8[:], bad: u8[>..]&) -> bool {
+    var r = json::reader(args);
+    var found = false;
+    json::each_member(r) { name =>
+        json::peek(r);
+        let start = r.pos;
+        json::skip(r);
+        let value = args[start..r.pos];
+        let k = json_kind(value);
+        var want: const u8[:] = "";
+        if name == "frames" || name == "length" || name == "count" || name == "x" || name == "y" || name == "w" || name == "h"
+            || name == "scale" || name == "grid" || name == "port" || name == "dx" || name == "dy" || name == "id" || name == "bp_id"
+            || name == "interval" || name == "left" || name == "right" || name == "max_bytes" {
+            if !whole_number(value) { want = "an integer"; }
+        } else if name == "until_break" || name == "inline" {
+            if k != 'b' { want = "a boolean"; }
+        } else if name == "key" || name == "action" || name == "button" || name == "text" || name == "text_match" || name == "path"
+            || name == "type" || name == "command" || name == "snapshot_name" || name == "region" || name == "data" || name == "data_hex" {
+            if k != 's' { want = "a string"; }
+        } else if name == "address" {
+            if k != 's' && k != 'i' { want = "an integer or a hex string"; }
+        } else if name == "slot" {
+            if k != 's' && !whole_number(value) { want = "a string (a name) or an integer"; }
+        }
+        if want.len > 0 && !found {
+            bad.append(str("argument '", name, "' must be ", want));
+            found = true;
+        }
+    };
+    return found;
 }
