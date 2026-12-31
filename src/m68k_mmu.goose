@@ -397,9 +397,16 @@ fn sprite_absent(mmu: M68kMMU&, a: u32) -> bool {
     return a < 0xEB0800 || (a >= 0xEB0840 && a < 0xEB4000) || a >= 0xEB8000;
 }
 
+// CRTC の区画で応答しない番地 ($E80400-$E8047F、$E80500-$E8057F など)。
+inline fn crtc_hole(a: u32) -> bool {
+    return (a & 0xFFE000) == 0xE80000 && (a & 0x480) == 0x400;
+}
+
 // X68000 (EXPERT、拡張ボードなし) でバスエラーになるバイトのアクセス (XEiJ と同じ)。
 fn bus_error8(mmu: M68kMMU&, a: u32, write: bool) -> bool {
     if mmu.user_mode && mmu.user_denied(a) { return true; }
+    // CRTC ($E80000-$E81FFF): bit 10 が立ち bit 7 が落ちた番地 ($E80400-$E8047F など) は応答しない (XEiJ と同じ)。
+    if a < 0xE82000 { return crtc_hole(a); }
     if a < 0xE86000 { return false; }
     if a < 0xE88000 { return !write || (a & 1) == 0; } // エリアセット: 書き込み専用の奇数番地のポート
     if a < 0xE9E000 {
@@ -601,7 +608,7 @@ inline fn read8(mmu: M68kMMU&, addr: u32) -> u8 {
 fn read8_bus(mmu: M68kMMU&, addr: u32) -> u8 {
     let a = addr & ADDR_MASK;
     if mmu.cpu_access {
-        if (mmu.failed() || mmu.user_mode || a >= 0xE86000) && mmu.check8(a, false) { return 0xFF; }
+        if (mmu.failed() || mmu.user_mode || a >= 0xE86000 || crtc_hole(a)) && mmu.check8(a, false) { return 0xFF; }
         mmu.wait40 += bus_wait40(a);
     }
 
@@ -908,7 +915,7 @@ inline fn write8(mmu: M68kMMU&, addr: u32, val: u8) {
 fn write8_bus(mmu: M68kMMU&, addr: u32, val: u8) {
     let a = addr & ADDR_MASK;
     if mmu.cpu_access {
-        if (mmu.failed() || mmu.user_mode || a >= 0xE86000) && mmu.check8(a, true) { return; }
+        if (mmu.failed() || mmu.user_mode || a >= 0xE86000 || crtc_hole(a)) && mmu.check8(a, true) { return; }
         mmu.wait40 += bus_wait40(a);
     }
 

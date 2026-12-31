@@ -830,6 +830,12 @@ fn test_sram_ram_size() {
 }
 
 // 8255 ポート C と OPM の控え。どちらも MMU が持ち、チェックポイントに入る。
+fn test_crtc_mirror_bus_error() {
+    g_mmu.init();
+    check("crtc: $E80400-$E8047F is a bus error (XEiJ)", g_mmu.bus_error8(0xE80400, false) && g_mmu.bus_error8(0xE81F71, true));
+    check("crtc: the registers and the action port answer", !g_mmu.bus_error8(0xE80029, false) && !g_mmu.bus_error8(0xE80481, true) && !g_mmu.bus_error8(0xE80881, false));
+}
+
 fn test_io_latches() {
     g_mmu.init();
     check_eq("pia: port C after reset", g_mmu.read8(0xE9A005), 0x0B);
@@ -1822,6 +1828,7 @@ fn main() {
     test_disk_hdd_and_media();
     test_io_latches();
     test_sram_ram_size();
+    test_crtc_mirror_bus_error();
     test_mcp_args();
     test_launch_args();
     test_adpcm();
