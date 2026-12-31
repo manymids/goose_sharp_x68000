@@ -149,15 +149,13 @@ static void stamp_sram_ram_size(void) {
 }
 
 /* X68030: like arcl_windows_x68k (WinX68k_PatchX68030AfterROM), write the machine type $DC at $FFFFFF
-   and the main RAM size at $FF09F8 (big endian) into the loaded IPL ROM. */
+   of the loaded IPL ROM. arcl also writes the main RAM size at $FF09F8, but in the X68030 IPL ROM that
+   is the default SRAM boot address ($ED0010, $00ED0100) of the table the IPL copies into a blank SRAM,
+   so goose leaves it alone, as XEiJ does. The RAM size of a blank SRAM is set when the IPL writes it
+   (mmu::write_sram). */
 static void stamp_ipl30(void) {
     if (!g_machine030 || !g_iplrom) return;
-    uint32_t ram = (uint32_t)g_ram_bytes;
     g_iplrom[0x1FFFF] = 0xDC;
-    g_iplrom[0x109F8] = (uint8_t)(ram >> 24);
-    g_iplrom[0x109F9] = (uint8_t)(ram >> 16);
-    g_iplrom[0x109FA] = (uint8_t)(ram >> 8);
-    g_iplrom[0x109FB] = (uint8_t)ram;
 }
 
 int c_mem_set_ram_mb(int32_t mb) {
