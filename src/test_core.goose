@@ -1596,9 +1596,24 @@ fn test_m30_bus() {
     check("m30 bus: $FA0000 mirrors the IPL ROM at $FF0000", mirror_ok);
     m.machine030 = true;
     check("m30 bus: no SASI at $E96000", m30::bus_r8(m, 0xE96001) == 0 && m30::bus_r8(m, 0xE96003) == 0xFF);
-    check("m30 bus: the SCSI controller answers at $E96021", m30::bus_r8(m, 0xE96021) == 0x80 && m30::bus_r8(m, 0xE9602B) == 0 && m30::bus_r8(m, 0xE96020) == 0);
+    check("m30 bus: the SCSI controller answers at $E96021", m30::bus_r8(m, 0xE96021) == 0x80 && m30::bus_r8(m, 0xE9602B) == 0 && !m30::bus_fault(m));
+    m30::bus_r8(m, 0xE96020);
+    check("m30 bus: the even byte of an I/O port is a bus error", m30::bus_fault(m) && m30::bus_fault_addr(m) == 0xE96020);
+    m30::bus_clear_fault(m);
+    check("m30 bus: a word read of an I/O port reaches the odd byte only", m30::bus_r16(m, 0xE96020) == 0xFF80 && !m30::bus_fault(m));
     m.machine030 = false;
-    check_eq("m30 bus: no external SCSI ROM", m30::bus_r8(m, 0xEA0044), 0xFF);
+    m30::bus_r8(m, 0xEA0044);
+    check("m30 bus: no external SCSI ROM (a bus error)", m30::bus_fault(m) && !m30::bus_fault_aerr(m) && m30::bus_fault_addr(m) == 0xEA0044);
+    m30::bus_clear_fault(m);
+    m30::bus_r8(m, 0xEAFA09);
+    check("m30 bus: no MIDI board at $EAFA00 (a bus error, like XEiJ)", m30::bus_fault(m) && m30::bus_fault_addr(m) == 0xEAFA09);
+    m30::bus_clear_fault(m);
+    m30::bus_w8(m, 0xEC0000, 0);
+    check("m30 bus: a write to an empty I/O address is a bus error", m30::bus_fault(m) && m30::bus_fault_write(m));
+    m30::bus_clear_fault(m);
+    m30::bus_r8(m, 0xEAFF81);
+    check("m30 bus: the area set port is no bus error", !m30::bus_fault(m));
+    m30::bus_clear_fault(m);
     check("m30 bus: the CPU type port reads $DC", { m.sysport_cputype = 0xDC; m30::bus_r8(m, 0xE8E00B) == 0xDC });
     m.sysport_cputype = 0xFF;
 }
