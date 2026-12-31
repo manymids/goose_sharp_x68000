@@ -70,7 +70,7 @@ fn read_next_block(sasi: X68kSASI&) -> bool {
 fn execute_command(sasi: X68kSASI&) {
     let op = sasi.cmd[0];
     sasi.unit = (sasi.cmd[1] >> 5) & 7;
-    sasi.sector = (((sasi.cmd[1] & 0x1F) as u32) << 16) | ((sasi.cmd[2] as u32) << 8) | (sasi.cmd[3] as u32);
+    sasi.sector = (((sasi.cmd[1] & 0x1F) as u32) << 16) | ((sasi.cmd[2] as u32) << 8) | (sasi.cmd[3]);
     let cnt = sasi.cmd[4] as u32;
     sasi.blocks = if cnt == 0 { 256 } else { cnt };
 

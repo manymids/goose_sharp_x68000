@@ -179,12 +179,12 @@ fn cache_op(o: Ymf288&, ch: i64, slot: i64) {
     let op = ch * 4 + slot;
     let rb = op_reg_base(ch, slot);
 
-    var bf: u32 = o.ch_block_fnum[ch] as u32;
+    var bf: u32 = o.ch_block_fnum[ch];
     // Ch2 (0-based) special mode (reg 0x27 bits 7..6 != 0)
     if ch == 2 && (o.regdata[0x27] & 0xC0) != 0 {
-        if slot == 0 { bf = o.ch3_slot_bf[1] as u32; }      // O1 -> A9/AD
-        else if slot == 1 { bf = o.ch3_slot_bf[2] as u32; } // O2 -> AA/AE
-        else if slot == 2 { bf = o.ch3_slot_bf[0] as u32; } // O3 -> A8/AC
+        if slot == 0 { bf = o.ch3_slot_bf[1]; }      // O1 -> A9/AD
+        else if slot == 1 { bf = o.ch3_slot_bf[2]; } // O2 -> AA/AE
+        else if slot == 2 { bf = o.ch3_slot_bf[0]; } // O3 -> A8/AC
     }
     o.op_bf[op] = bf as! u16;
 
@@ -250,12 +250,12 @@ fn clock_op(o: Ymf288&, ch: i64, slot: i64, pms: u32) {
         if (o.op_env_att[op] & 0x200) != 0 {
             let mode = ssg & 7;
             if (mode & 1) != 0 {
-                o.op_ssg_inv[op] = (((mode >> 2) ^ (mode >> 1)) & 1) as! u8;
+                o.op_ssg_inv[op] = (((mode >> 2) ^ (mode >> 1)) & 1);
                 if o.op_env_state[op] != EG_ATTACK {
                     o.op_env_att[op] = if o.op_ssg_inv[op] != 0 { 0x200 } else { 0x3FF };
                 }
             } else {
-                o.op_ssg_inv[op] ^= ((mode >> 1) & 1) as! u8;
+                o.op_ssg_inv[op] ^= ((mode >> 1) & 1);
                 if o.op_env_state[op] == EG_DECAY || o.op_env_state[op] == EG_SUSTAIN {
                     start_attack(o, op, rb, true);
                 }
@@ -274,15 +274,15 @@ fn clock_op(o: Ymf288&, ch: i64, slot: i64, pms: u32) {
             st = EG_DECAY;
             o.op_env_state[op] = st;
         }
-        if st == EG_DECAY && (o.op_env_att[op] as u32) >= o.op_eg_sustain[op] {
+        if st == EG_DECAY && (o.op_env_att[op]) >= o.op_eg_sustain[op] {
             st = EG_SUSTAIN;
             o.op_env_state[op] = st;
         }
         var rate: u32 = 0;
-        if st == EG_ATTACK { rate = o.op_eg_ar[op] as u32; }
-        else if st == EG_DECAY { rate = o.op_eg_dr[op] as u32; }
-        else if st == EG_SUSTAIN { rate = o.op_eg_sr[op] as u32; }
-        else { rate = o.op_eg_rr[op] as u32; }
+        if st == EG_ATTACK { rate = o.op_eg_ar[op]; }
+        else if st == EG_DECAY { rate = o.op_eg_dr[op]; }
+        else if st == EG_SUSTAIN { rate = o.op_eg_sr[op]; }
+        else { rate = o.op_eg_rr[op]; }
 
         let rate_shift = rate >> 2;
         let shifted = ec << rate_shift;
@@ -292,7 +292,7 @@ fn clock_op(o: Ymf288&, ch: i64, slot: i64, pms: u32) {
             if st == EG_ATTACK {
                 if rate < 62 {
                     let not_att: u32 = ~(o.op_env_att[op] as u32);
-                    o.op_env_att[op] = (o.op_env_att[op] as u32 + ((not_att * inc) >> 4)) as! u16;
+                    o.op_env_att[op] = (o.op_env_att[op] + ((not_att * inc) >> 4)) as! u16;
                 }
             } else {
                 var att = o.op_env_att[op] as u32;
@@ -307,7 +307,7 @@ fn clock_op(o: Ymf288&, ch: i64, slot: i64, pms: u32) {
         }
     }
 
-    let step = opn_phase_step(o.op_bf[op] as u32, o.op_detune[op], o.op_multiple[op], pms, (o.lfo_step >> 2) as u32);
+    let step = opn_phase_step(o.op_bf[op], o.op_detune[op], o.op_multiple[op], pms, (o.lfo_step >> 2));
     o.op_phase[op] = o.op_phase[op] + step;
 }
 
@@ -347,7 +347,7 @@ fn ssg_reset_env(o: Ymf288&) {
 
 fn ssg_clock_tick(o: Ymf288&) {
     for c in 3 {
-        let per = ((o.regdata[c * 2] as u32) | (((o.regdata[c * 2 + 1] & 15) as u32) << 8)) as u16;
+        let per = ((o.regdata[c * 2]) | (((o.regdata[c * 2 + 1] & 15) as u32) << 8)) as u16;
         let lim: u16 = if per == 0 { 1 } else { per };
         o.ssg_tone_cnt[c] += 1;
         if o.ssg_tone_cnt[c] >= lim {
@@ -361,19 +361,19 @@ fn ssg_clock_tick(o: Ymf288&) {
     o.ssg_noise_cnt += 1;
     if o.ssg_noise_cnt >= nlim {
         o.ssg_noise_cnt = 0;
-        let bit = ((o.ssg_noise_lfsr ^ (o.ssg_noise_lfsr >> 3)) & 1) as u32;
+        let bit = ((o.ssg_noise_lfsr ^ (o.ssg_noise_lfsr >> 3)) & 1);
         o.ssg_noise_lfsr = (o.ssg_noise_lfsr >> 1) | (bit << 16);
     }
 
     if !o.ssg_env_hold {
-        let eper = ((o.regdata[0x0B] as u32) | ((o.regdata[0x0C] as u32) << 8)) as u16;
+        let eper = ((o.regdata[0x0B]) | ((o.regdata[0x0C] as u32) << 8)) as u16;
         let elim: u16 = if eper == 0 { 1 } else { eper };
         o.ssg_env_cnt += 1;
         if o.ssg_env_cnt >= elim {
             o.ssg_env_cnt = 0;
             if o.ssg_env_step < 31 {
                 o.ssg_env_step += 1;
-                o.ssg_env_vol = ((o.ssg_env_vol as i32) + (o.ssg_env_dir as i32)) as! u8;
+                o.ssg_env_vol = ((o.ssg_env_vol as i32) + (o.ssg_env_dir)) as! u8;
             } else {
                 let shape = o.regdata[0x0D] & 15;
                 if (shape & 8) == 0 {
@@ -415,7 +415,7 @@ fn ssg_sample(o: Ymf288&) -> i32 {
         let noise_dis = ((mix >> ((c + 3) as u8)) & 1) != 0;
         let out_hi = (tone_dis || o.ssg_tone_out[c] != 0) && (noise_dis || nout != 0);
         let reg = o.regdata[0x08 + c];
-        let vidx: i64 = if (reg & 0x10) != 0 { o.ssg_env_vol as i64 } else { ((reg & 15) as i64) * 2 + 1 };
+        let vidx: i64 = if (reg & 0x10) != 0 { o.ssg_env_vol } else { ((reg & 15) as i64) * 2 + 1 };
         let amp = SSG_VOL_TABLE[vidx];
         if out_hi { sum += amp; } else { sum -= amp; }
     }
@@ -483,12 +483,12 @@ fn step_sample(o: Ymf288&) -> i32, i32 {
         let pan_ams = o.regdata[cb + 0xB4];
         let fb_alg = o.regdata[cb + 0xB0];
         let ams = ((pan_ams >> 4) & 3) as i64;
-        let am_offset: u32 = lfo_am_raw >> (OPN_AM_SHIFT[ams] as u32);
+        let am_offset: u32 = lfo_am_raw >> (OPN_AM_SHIFT[ams]);
 
         let fb = ((fb_alg >> 3) & 7) as u32;
         var opmod: i32 = 0;
         if fb != 0 {
-            opmod = ((o.ch_fb0[ch] as i32) + (o.ch_fb1[ch] as i32)) >> (10 - fb);
+            opmod = ((o.ch_fb0[ch] as i32) + (o.ch_fb1[ch])) >> (10 - fb);
         }
         let op0 = ch * 4;
         let op1val = op_volume(o, ch, 0, (o.op_phase[op0] >> 10) + (opmod as! u32), am_offset);
@@ -528,12 +528,12 @@ fn step_sample(o: Ymf288&) -> i32, i32 {
 // ---- Register writes & timers ----
 
 fn reload_timer_a(o: Ymf288&) {
-    let ta: i32 = ((o.regdata[0x24] as i32) << 2) | ((o.regdata[0x25] & 3) as i32);
+    let ta: i32 = ((o.regdata[0x24] as i32) << 2) | ((o.regdata[0x25] & 3));
     o.timer_a_cnt = (1024 - ta) * 180;
 }
 
 fn reload_timer_b(o: Ymf288&) {
-    let tb: i32 = o.regdata[0x26] as i32;
+    let tb: i32 = o.regdata[0x26];
     o.timer_b_cnt = (256 - tb) * 2880;
 }
 
@@ -596,7 +596,7 @@ fn write_reg(o: Ymf288&, bank: i64, reg: u8, data: u8) {
     }
     if r >= 0xA0 && r <= 0xA2 {
         let ch = bank * 3 + (r - 0xA0);
-        o.ch_block_fnum[ch] = (((o.fnum_hi_latch[ch] as u16) << 8) | (data as u16));
+        o.ch_block_fnum[ch] = (((o.fnum_hi_latch[ch] as u16) << 8) | (data));
         o.modified = true;
         return;
     }
@@ -606,7 +606,7 @@ fn write_reg(o: Ymf288&, bank: i64, reg: u8, data: u8) {
     }
     if bank == 0 && r >= 0xA8 && r <= 0xAA {
         let s = r - 0xA8;
-        o.ch3_slot_bf[s] = (((o.ch3_hi_latch[s] as u16) << 8) | (data as u16));
+        o.ch3_slot_bf[s] = (((o.ch3_hi_latch[s] as u16) << 8) | (data));
         o.modified = true;
         return;
     }
@@ -712,7 +712,7 @@ fn count2(o: Ymf288&, clock: u32) {
     if o.timer_a_running {
         o.timer_a_cnt -= clk;
         if o.timer_a_cnt <= 0 {
-            let ta: i32 = ((o.regdata[0x24] as i32) << 2) | ((o.regdata[0x25] & 3) as i32);
+            let ta: i32 = ((o.regdata[0x24] as i32) << 2) | ((o.regdata[0x25] & 3));
             let period = (1024 - ta) * 180;
             while o.timer_a_cnt <= 0 { o.timer_a_cnt += period; }
             if (o.regdata[0x27] & 0x04) != 0 {
@@ -730,7 +730,7 @@ fn count2(o: Ymf288&, clock: u32) {
     if o.timer_b_running {
         o.timer_b_cnt -= clk;
         if o.timer_b_cnt <= 0 {
-            let tb: i32 = o.regdata[0x26] as i32;
+            let tb: i32 = o.regdata[0x26];
             let period = (256 - tb) * 2880;
             while o.timer_b_cnt <= 0 { o.timer_b_cnt += period; }
             if (o.regdata[0x27] & 0x08) != 0 {
@@ -759,11 +759,11 @@ fn mix(o: Ymf288&, buf: i16[:]) {
         }
         let frac = o.resample_pos as i64;
         let denom = Y288_RATE_DEN as i64;
-        let sr = (o.prev_r as i64 + ((o.curr_r - o.prev_r) as i64) * frac / denom) as i32;
-        let sl = (o.prev_l as i64 + ((o.curr_l - o.prev_l) as i64) * frac / denom) as i32;
+        let sr = (o.prev_r + ((o.curr_r - o.prev_r)) * frac / denom) as i32;
+        let sl = (o.prev_l + ((o.curr_l - o.prev_l)) * frac / denom) as i32;
         let mr = (sr * vol) >> 14;
         let ml = (sl * vol) >> 14;
-        if mr != 0 { buf[i * 2] = opm::clamp_i16((buf[i * 2] as i32) + mr); }
-        if ml != 0 { buf[i * 2 + 1] = opm::clamp_i16((buf[i * 2 + 1] as i32) + ml); }
+        if mr != 0 { buf[i * 2] = opm::clamp_i16((buf[i * 2]) + mr); }
+        if ml != 0 { buf[i * 2 + 1] = opm::clamp_i16((buf[i * 2 + 1]) + ml); }
     }
 }

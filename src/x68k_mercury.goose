@@ -89,7 +89,7 @@ fn write(addr: u32, val: u8) {
         if (addr & 1) == 0 {
             g_mcry.pending_hi = val;
         } else {
-            let word: i16 = ((((g_mcry.pending_hi as u16) << 8) | (val as u16)) as! i16);
+            let word: i16 = ((((g_mcry.pending_hi as u16) << 8) | (val)) as! i16);
             if g_mcry.stereo {
                 if !g_mcry.wait_l {
                     g_mcry.pending_r = word;
@@ -149,7 +149,7 @@ fn irq_pending() -> bool {
 
 fn ack_irq() -> i32 {
     g_mcry.fm.irq = false;
-    return g_mcry.vec as i32;
+    return g_mcry.vec;
 }
 
 fn pcm_empty() -> bool {
@@ -183,8 +183,8 @@ fn pcm_add(buf: i16[:], i: i64) {
     if idx + 1 < buf.len {
         let sr = ((g_mcry.held_r as i32) * 19483) >> 15;
         let sl = ((g_mcry.held_l as i32) * 19483) >> 15;
-        buf[idx] = clamp_i16((buf[idx] as i32) + sr);
-        buf[idx + 1] = clamp_i16((buf[idx + 1] as i32) + sl);
+        buf[idx] = clamp_i16((buf[idx]) + sr);
+        buf[idx + 1] = clamp_i16((buf[idx + 1]) + sl);
     }
 }
 

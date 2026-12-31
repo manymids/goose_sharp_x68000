@@ -167,7 +167,7 @@ let OPM_PHASE_STEP: u32[768] = [
 inline fn abs_sin_attenuation(phase: u32) -> u32 {
     var idx = phase & 0x1FF;
     if (idx & 0x100) != 0 { idx = ~idx; }
-    return SIN_TABLE[(idx & 0xFF) as i64] as u32;
+    return SIN_TABLE[(idx & 0xFF) as i64];
 }
 
 inline fn attenuation_to_volume(atten: u32) -> u32 {
@@ -345,10 +345,10 @@ fn compute_op_phase_step(o: X68kOPM&, ch: i64, op: i64, lfo_raw_pm: i32) -> u32 
 }
 
 fn cache_operator(o: X68kOPM&, ch: i64, op: i64) {
-    let bf: u32 = (((o.regdata[0x28 + ch] & 0x7F) as u32) << 6) | (((o.regdata[0x30 + ch] >> 2) & 0x3F) as u32);
+    let bf: u32 = (((o.regdata[0x28 + ch] & 0x7F) as u32) << 6) | (((o.regdata[0x30 + ch] >> 2) & 0x3F));
     o.op_block_freq[op] = bf;
     let keycode: u32 = (bf >> 8) & 31;
-    let dt: u32 = ((o.regdata[0x40 + op] >> 4) & 7) as u32;
+    let dt: u32 = ((o.regdata[0x40 + op] >> 4) & 7);
     o.op_detune[op] = detune_adjustment(dt, keycode);
     var mult: u32 = ((o.regdata[0x40 + op] & 15) as u32) * 2;
     if mult == 0 { mult = 1; }
@@ -363,7 +363,7 @@ fn cache_operator(o: X68kOPM&, ch: i64, op: i64) {
     }
 
     o.op_total_level[op] = ((o.regdata[0x60 + op] & 0x7F) as u32) << 3;
-    var sl: u32 = ((o.regdata[0xE0 + op] >> 4) & 15) as u32;
+    var sl: u32 = ((o.regdata[0xE0 + op] >> 4) & 15);
     sl |= (sl + 1) & 0x10;
     o.op_eg_sustain[op] = sl << 5;
 
@@ -404,7 +404,7 @@ fn clock_noise_and_lfo(o: X68kOPM&) -> i32 {
         let fb = ((o.noise_lfsr >> 17) ^ (o.noise_lfsr >> 14) ^ 1) & 1;
         o.noise_lfsr |= fb;
         let prev = o.noise_counter as u32;
-        o.noise_counter = (o.noise_counter + 1) as! u8;
+        o.noise_counter = (o.noise_counter + 1);
         if prev >= freq {
             o.noise_counter = 0;
             o.noise_state = ((o.noise_lfsr >> 17) & 1) as! u8;
@@ -424,22 +424,22 @@ fn clock_noise_and_lfo(o: X68kOPM&) -> i32 {
     if wf == 0 {
         // Sawtooth
         am = (lfo ^ 0xFF) as i32;
-        pm = (lfo as! i8) as i32;
+        pm = (lfo as! i8);
     } else if wf == 1 {
         // Square
         am = if (lfo & 0x80) != 0 { 0 } else { 0xFF };
-        pm = ((am ^ 0x80) as! i8) as i32;
+        pm = ((am ^ 0x80) as! i8);
     } else if wf == 2 {
         // Triangle
         let t = if (lfo & 0x80) != 0 { (lfo << 1) & 0xFF } else { ((lfo ^ 0xFF) << 1) & 0xFF };
         am = t as i32;
         let p = if (lfo & 0x40) != 0 { t } else { (~t) & 0xFF };
-        pm = (p as! i8) as i32;
+        pm = (p as! i8);
     } else {
         // Noise
-        let n = ((o.noise_lfsr >> 17) & 0xFF) as u32;
+        let n = ((o.noise_lfsr >> 17) & 0xFF);
         am = n as i32;
-        pm = (n as! i8) as i32;
+        pm = (n as! i8);
     }
 
     let am_depth = (o.regdata[0x19] & 0x7F) as i32;
@@ -456,15 +456,15 @@ fn clock_operator(o: X68kOPM&, ch: i64, op: i64, env_counter: u32, lfo_raw_pm: i
             st = EG_DECAY;
             o.op_env_state[op] = st;
         }
-        if st == EG_DECAY && (o.op_env_att[op] as u32) >= o.op_eg_sustain[op] {
+        if st == EG_DECAY && (o.op_env_att[op]) >= o.op_eg_sustain[op] {
             st = EG_SUSTAIN;
             o.op_env_state[op] = st;
         }
         var rate: u32 = 0;
-        if st == EG_ATTACK { rate = o.op_eg_ar[op] as u32; }
-        else if st == EG_DECAY { rate = o.op_eg_dr[op] as u32; }
-        else if st == EG_SUSTAIN { rate = o.op_eg_sr[op] as u32; }
-        else { rate = o.op_eg_rr[op] as u32; }
+        if st == EG_ATTACK { rate = o.op_eg_ar[op]; }
+        else if st == EG_DECAY { rate = o.op_eg_dr[op]; }
+        else if st == EG_SUSTAIN { rate = o.op_eg_sr[op]; }
+        else { rate = o.op_eg_rr[op]; }
 
         let rate_shift = rate >> 2;
         let shifted = ec << rate_shift;
@@ -475,10 +475,10 @@ fn clock_operator(o: X68kOPM&, ch: i64, op: i64, env_counter: u32, lfo_raw_pm: i
             if st == EG_ATTACK {
                 if rate < 62 {
                     let not_att: u32 = ~(o.op_env_att[op] as u32);
-                    o.op_env_att[op] = (o.op_env_att[op] as u32 + ((not_att * inc) >> 4)) as! u16;
+                    o.op_env_att[op] = (o.op_env_att[op] + ((not_att * inc) >> 4)) as! u16;
                 }
             } else {
-                var att = (o.op_env_att[op] as u32) + inc;
+                var att = (o.op_env_att[op]) + inc;
                 if att >= 0x400 { att = 0x3FF; }
                 o.op_env_att[op] = att as! u16;
             }
@@ -518,7 +518,7 @@ fn op_compute_noise_volume(o: X68kOPM&, op: i64, am_offset: u32) -> i32 {
 
 // Advance OPM FM engine by 1 native sample (62,500 Hz) and return (right, left).
 fn step_sample(o: X68kOPM&) -> i32, i32 {
-    o.total_clocks = (o.total_clocks + 1) as! u8;
+    o.total_clocks = (o.total_clocks + 1);
     if o.modified_channels != 0 || o.prepare_count >= 4096 {
         o.active_channels = 0;
         for ch in 8 {
@@ -572,7 +572,7 @@ fn step_sample(o: X68kOPM&) -> i32, i32 {
         let fb = ((pan_fb_alg >> 3) & 7) as u32;
         var opmod: i32 = 0;
         if fb != 0 {
-            opmod = ((o.ch_fb0[ch] as i32) + (o.ch_fb1[ch] as i32)) >> (10 - fb);
+            opmod = ((o.ch_fb0[ch] as i32) + (o.ch_fb1[ch])) >> (10 - fb);
         }
         let op1val = op_compute_volume(o, op0, (o.op_phase[op0] >> 10) + (opmod as! u32), am_offset);
         o.ch_fb_in[ch] = op1val as! i16;
@@ -612,13 +612,13 @@ fn step_sample(o: X68kOPM&) -> i32, i32 {
 }
 
 fn reload_timer_a(o: X68kOPM&) {
-    let ta: i32 = ((o.regdata[0x10] as i32) << 2) | ((o.regdata[0x11] & 3) as i32);
+    let ta: i32 = ((o.regdata[0x10] as i32) << 2) | ((o.regdata[0x11] & 3));
     // 1 timer A unit = 64 OPM clocks = 160 CPU clocks (at 10 MHz)
     o.timer_a_cnt = (1024 - ta) * 160;
 }
 
 fn reload_timer_b(o: X68kOPM&) {
-    let tb: i32 = o.regdata[0x12] as i32;
+    let tb: i32 = o.regdata[0x12];
     // 1 timer B unit = 16 * 64 OPM clocks = 2560 CPU clocks (at 10 MHz)
     o.timer_b_cnt = (256 - tb) * 2560;
 }
@@ -747,7 +747,7 @@ fn count2(o: X68kOPM&, clock: u32) {
     if o.timer_a_running {
         o.timer_a_cnt -= clk;
         if o.timer_a_cnt <= 0 {
-            let ta: i32 = ((o.regdata[0x10] as i32) << 2) | ((o.regdata[0x11] & 3) as i32);
+            let ta: i32 = ((o.regdata[0x10] as i32) << 2) | ((o.regdata[0x11] & 3));
             let period = (1024 - ta) * 160;
             while o.timer_a_cnt <= 0 { o.timer_a_cnt += period; }
             if (o.regdata[0x14] & 0x04) != 0 {
@@ -765,7 +765,7 @@ fn count2(o: X68kOPM&, clock: u32) {
     if o.timer_b_running {
         o.timer_b_cnt -= clk;
         if o.timer_b_cnt <= 0 {
-            let tb: i32 = o.regdata[0x12] as i32;
+            let tb: i32 = o.regdata[0x12];
             let period = (256 - tb) * 2560;
             while o.timer_b_cnt <= 0 { o.timer_b_cnt += period; }
             if (o.regdata[0x14] & 0x08) != 0 {
@@ -800,17 +800,17 @@ fn mix(o: X68kOPM&, samples: i16[:]) {
         // Linear interpolation between prev and curr
         let frac = o.resample_pos as i64;
         let denom = HOST_SAMPLE_RATE as i64;
-        let sr = (o.prev_r as i64 + ((o.curr_r - o.prev_r) as i64) * frac / denom) as i32;
-        let sl = (o.prev_l as i64 + ((o.curr_l - o.prev_l) as i64) * frac / denom) as i32;
+        let sr = (o.prev_r + ((o.curr_r - o.prev_r)) * frac / denom) as i32;
+        let sl = (o.prev_l + ((o.curr_l - o.prev_l)) * frac / denom) as i32;
 
         // Match fmgen/px68k -8 dB default volume (fmvolume = 6522, 0.0 dB vs reference)
         let mr = (sr * vol) >> 14;
         let ml = (sl * vol) >> 14;
         if mr != 0 {
-            samples[i * 2] = clamp_i16((samples[i * 2] as i32) + mr);
+            samples[i * 2] = clamp_i16((samples[i * 2]) + mr);
         }
         if ml != 0 {
-            samples[i * 2 + 1] = clamp_i16((samples[i * 2 + 1] as i32) + ml);
+            samples[i * 2 + 1] = clamp_i16((samples[i * 2 + 1]) + ml);
         }
     }
 }

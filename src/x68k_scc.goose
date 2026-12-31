@@ -191,5 +191,5 @@ fn scanline(scc: X68kSCC&, vline_total: i32) {
 fn ack(scc: X68kSCC&) -> i32 {
     scc.irq = false;
     scc.int_pending = false;
-    return scc.wr2 as i32;
+    return scc.wr2;
 }

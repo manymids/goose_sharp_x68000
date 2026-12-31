@@ -117,7 +117,7 @@ fn save(emu: X68kEmulator&) {
 
 fn restore(emu: X68kEmulator&) {
     disk::undo_rollback();
-    copy_into(g_x68k_ram[..g_saved_ram.len], g_saved_ram[..]);
+    copy_from(g_x68k_ram[..g_saved_ram.len], g_saved_ram[..]);
     state::native_load(g_saved_native[..], true);
     g_disk = g_saved.disk;
     x68k_sram_set_write_enable(g_saved.sram_we);

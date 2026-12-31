@@ -307,7 +307,7 @@ fn to_f32(a: Fx80) -> u32 {
         let mant = (shifted >> 40) as! u32;
         let extra = shifted << 24;
         var res = mant;
-        if should_round_up(sign, (res & 1) as u64, extra, g_round) {
+        if should_round_up(sign, (res & 1), extra, g_round) {
             res += 1;
         }
         return (sign << 31) | res;
@@ -315,7 +315,7 @@ fn to_f32(a: Fx80) -> u32 {
 
     var mant = ((nsig >> 40) as! u32) & 0x7FFFFF;
     let extra = nsig << 24;
-    if should_round_up(sign, (mant & 1) as u64, extra, g_round) {
+    if should_round_up(sign, (mant & 1), extra, g_round) {
         mant += 1;
         if mant >= 0x800000 {
             mant = 0;

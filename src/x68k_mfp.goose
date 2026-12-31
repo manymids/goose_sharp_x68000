@@ -220,8 +220,8 @@ fn has_pending_int(mfp: X68kMFP&) -> bool {
     let pa = mfp.regs[MFP_IPRA] & mfp.regs[MFP_IMRA];
     let pb = mfp.regs[MFP_IPRB] & mfp.regs[MFP_IMRB];
     if pa == 0 && pb == 0 { return false; }
-    let pend: u32 = ((pa as u32) << 8) | (pb as u32);
-    let in_svc: u32 = ((mfp.regs[MFP_ISRA] as u32) << 8) | (mfp.regs[MFP_ISRB] as u32);
+    let pend: u32 = ((pa as u32) << 8) | (pb);
+    let in_svc: u32 = ((mfp.regs[MFP_ISRA] as u32) << 8) | (mfp.regs[MFP_ISRB]);
     for i in 16 {
         let bit: u32 = (0x8000 as u32) >> (i as u32);
         if (in_svc & bit) != 0 { return false; }
@@ -233,8 +233,8 @@ fn has_pending_int(mfp: X68kMFP&) -> bool {
 fn ack_interrupt(mfp: X68kMFP&) -> i32 {
     let pa = mfp.regs[MFP_IPRA] & mfp.regs[MFP_IMRA];
     let pb = mfp.regs[MFP_IPRB] & mfp.regs[MFP_IMRB];
-    let pend: u32 = ((pa as u32) << 8) | (pb as u32);
-    let in_svc: u32 = ((mfp.regs[MFP_ISRA] as u32) << 8) | (mfp.regs[MFP_ISRB] as u32);
+    let pend: u32 = ((pa as u32) << 8) | (pb);
+    let in_svc: u32 = ((mfp.regs[MFP_ISRA] as u32) << 8) | (mfp.regs[MFP_ISRB]);
     for i in 16 {
         let bit: u32 = (0x8000 as u32) >> (i as u32);
         if (in_svc & bit) != 0 { return -1; }
@@ -260,7 +260,7 @@ fn decrement_timer(cur: u8&, reload: u8) -> bool {
         cur = reload;
         return true;
     }
-    cur = (cur - 1) as! u8;
+    cur = (cur - 1);
     return false;
 }
 
@@ -297,16 +297,16 @@ fn step_delay_timer(mode: i32, acc: i32&, cur: u8&, reload: u8, cycles: i32) -> 
 
 fn step_timers(mfp: X68kMFP&, cycles: i32) {
     if cycles <= 0 { return; }
-    if step_delay_timer((mfp.regs[MFP_TACR] & 15) as i32, mfp.acc_a, mfp.regs[MFP_TADR], mfp.tadr_reload, cycles) {
+    if step_delay_timer((mfp.regs[MFP_TACR] & 15), mfp.acc_a, mfp.regs[MFP_TADR], mfp.tadr_reload, cycles) {
         trigger_int(mfp, MFP_IRQ_TIMER_A);
     }
-    if step_delay_timer((mfp.regs[MFP_TBCR] & 15) as i32, mfp.acc_b, mfp.regs[MFP_TBDR], mfp.tbdr_reload, cycles) {
+    if step_delay_timer((mfp.regs[MFP_TBCR] & 15), mfp.acc_b, mfp.regs[MFP_TBDR], mfp.tbdr_reload, cycles) {
         trigger_int(mfp, MFP_IRQ_TIMER_B);
     }
-    if step_delay_timer(((mfp.regs[MFP_TCDCR] >> 4) & 7) as i32, mfp.acc_c, mfp.regs[MFP_TCDR], mfp.tcdr_reload, cycles) {
+    if step_delay_timer(((mfp.regs[MFP_TCDCR] >> 4) & 7), mfp.acc_c, mfp.regs[MFP_TCDR], mfp.tcdr_reload, cycles) {
         trigger_int(mfp, MFP_IRQ_TIMER_C);
     }
-    if step_delay_timer((mfp.regs[MFP_TCDCR] & 7) as i32, mfp.acc_d, mfp.regs[MFP_TDDR], mfp.tddr_reload, cycles) {
+    if step_delay_timer((mfp.regs[MFP_TCDCR] & 7), mfp.acc_d, mfp.regs[MFP_TDDR], mfp.tddr_reload, cycles) {
         trigger_int(mfp, MFP_IRQ_TIMER_D);
     }
 }

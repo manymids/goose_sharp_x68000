@@ -173,29 +173,29 @@ fn write(dmac: X68kDMAC&, addr: u32, data: u8) {
     } else if reg == 0x0A {
         c.mtc = (c.mtc & 0x00FF) | ((data as u16) << 8);
     } else if reg == 0x0B {
-        c.mtc = (c.mtc & 0xFF00) | (data as u16);
+        c.mtc = (c.mtc & 0xFF00) | (data);
     } else if reg == 0x0D {
         c.mar = (c.mar & 0x0000FFFF) | ((data as u32) << 16);
     } else if reg == 0x0E {
         c.mar = (c.mar & 0x00FF00FF) | ((data as u32) << 8);
     } else if reg == 0x0F {
-        c.mar = (c.mar & 0x00FFFF00) | (data as u32);
+        c.mar = (c.mar & 0x00FFFF00) | (data);
     } else if reg == 0x15 {
         c.dar = (c.dar & 0x0000FFFF) | ((data as u32) << 16);
     } else if reg == 0x16 {
         c.dar = (c.dar & 0x00FF00FF) | ((data as u32) << 8);
     } else if reg == 0x17 {
-        c.dar = (c.dar & 0x00FFFF00) | (data as u32);
+        c.dar = (c.dar & 0x00FFFF00) | (data);
     } else if reg == 0x1A {
         c.btc = (c.btc & 0x00FF) | ((data as u16) << 8);
     } else if reg == 0x1B {
-        c.btc = (c.btc & 0xFF00) | (data as u16);
+        c.btc = (c.btc & 0xFF00) | (data);
     } else if reg == 0x1D {
         c.bar = (c.bar & 0x0000FFFF) | ((data as u32) << 16);
     } else if reg == 0x1E {
         c.bar = (c.bar & 0x00FF00FF) | ((data as u32) << 8);
     } else if reg == 0x1F {
-        c.bar = (c.bar & 0x00FFFF00) | (data as u32);
+        c.bar = (c.bar & 0x00FFFF00) | (data);
     } else if reg == 0x25 {
         c.niv = data;
     } else if reg == 0x27 {
@@ -227,8 +227,8 @@ fn peek_irq(dmac: X68kDMAC&) -> i32 {
     let idx = irq_channel(dmac);
     if idx < 0 || idx >= 4 { return -1; }
     let c .= dmac.ch[idx];
-    if (c.csr & DMA_CSR_ERR) != 0 { return c.eiv as i32; }
-    return c.niv as i32;
+    if (c.csr & DMA_CSR_ERR) != 0 { return c.eiv; }
+    return c.niv;
 }
 
 fn ack_irq(dmac: X68kDMAC&) {

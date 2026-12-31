@@ -224,7 +224,7 @@ fn hdd_sector_at(sector: u32) -> i32, i64 {
 fn hdd_read(sector: u32, dst: u8[HDD_SECTOR_BYTES]&) -> i32 {
     dst = [0; HDD_SECTOR_BYTES];
     let found, at = hdd_sector_at(sector);
-    if found == 1 { copy_into(dst[..], g_hdd[at..at + HDD_SECTOR_BYTES]); }
+    if found == 1 { copy_from(dst[..], g_hdd[at..at + HDD_SECTOR_BYTES]); }
     return found;
 }
 
@@ -242,14 +242,14 @@ fn hdd_bytes() -> i64 {
 fn hdd_write_at(at: i64, src: const u8[:]) -> bool {
     if at < 0 || at + src.len > g_hdd.len { return false; }
     note_write(2, at, src.len);
-    copy_into(g_hdd[at..at + src.len], src);
+    copy_from(g_hdd[at..at + src.len], src);
     return true;
 }
 
 fn hdd_write(sector: u32, src: u8[HDD_SECTOR_BYTES]&) -> i32 {
     let found, at = hdd_sector_at(sector);
     if found == 1 { note_write(2, at, HDD_SECTOR_BYTES); }
-    if found == 1 { copy_into(g_hdd[at..at + HDD_SECTOR_BYTES], src[..]); }
+    if found == 1 { copy_from(g_hdd[at..at + HDD_SECTOR_BYTES], src[..]); }
     return found;
 }
 
@@ -410,7 +410,7 @@ fn fd_read(drive: i32, trk: i32, c: i32, h: i32, r: i32, n: i32, dst: u8[:]) -> 
     let at, bytes = fd_locate(drive, trk, c, h, r, n);
     if bytes == 0 { return false; }
     let count = min(bytes, dst.len);
-    copy_into(dst[..count], fd_image(drive)[at..at + count]);
+    copy_from(dst[..count], fd_image(drive)[at..at + count]);
     return true;
 }
 
@@ -420,7 +420,7 @@ fn fd_write(drive: i32, trk: i32, c: i32, h: i32, r: i32, n: i32, src: const u8[
     if bytes == 0 { return false; }
     let count = min(bytes, src.len);
     note_write(drive, at, count);
-    copy_into(fd_image(drive)[at..at + count], src[..count]);
+    copy_from(fd_image(drive)[at..at + count], src[..count]);
     return true;
 }
 
@@ -487,7 +487,7 @@ fn undo_rollback() {
     while i > 0 {
         i -= 1;
         let e = g_undo[i];
-        copy_into(image(e.which)[e.at..e.at + e.len], g_undo_bytes[end - e.len..end]);
+        copy_from(image(e.which)[e.at..e.at + e.len], g_undo_bytes[end - e.len..end]);
         end -= e.len;
     }
     g_undo.clear();

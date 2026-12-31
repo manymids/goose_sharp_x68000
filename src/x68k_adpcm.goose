@@ -65,13 +65,13 @@ inline fn clamp_i16(v: i32) -> i16 {
 }
 
 fn push_sample(a: X68kADPCM&, r: i16, l: i16) {
-    if a.count >= (ADPCM_RING as! i32) {
-        a.rd = ((a.rd + 1) % (ADPCM_RING as! i32));
+    if a.count >= (ADPCM_RING) {
+        a.rd = ((a.rd + 1) % (ADPCM_RING));
         a.count -= 1;
     }
     a.right[a.wr] = r;
     a.left[a.wr] = l;
-    a.wr = ((a.wr + 1) % (ADPCM_RING as! i32));
+    a.wr = ((a.wr + 1) % (ADPCM_RING));
     a.count += 1;
 }
 
@@ -86,7 +86,7 @@ fn decode_nibble(a: X68kADPCM&, nibble: i32) {
     let rate = if a.clock_rate > 0 { a.clock_rate as i64 } else { 187500 };
     while a.phase < HOST_RATE_X12 {
         // Monotone linear interpolation from prev (t=0) to cur (t=HOST_RATE_X12)
-        let interp = prev + (((cur - prev) as i64) * a.phase / HOST_RATE_X12) as i32;
+        let interp = prev + (((cur - prev)) * a.phase / HOST_RATE_X12) as i32;
         let pcm = clamp_i16(interp * 13);
         let r: i16 = if a.pan_right { pcm } else { 0 };
         let l: i16 = if a.pan_left { pcm } else { 0 };
@@ -118,8 +118,8 @@ fn write(a: X68kADPCM&, addr: u32, data: u8) {
         }
     } else if reg == 3 {
         if a.playing {
-            decode_nibble(a, (data & 0x0F) as i32);
-            decode_nibble(a, ((data >> 4) & 0x0F) as i32);
+            decode_nibble(a, (data & 0x0F));
+            decode_nibble(a, ((data >> 4) & 0x0F));
         }
     }
 }
@@ -150,7 +150,7 @@ fn pre_update(a: X68kADPCM&, clock: i32) -> i32 {
     // Bytes per second = (clock_rate / 12) / 2 = clock_rate / 24.
     // At 10 MHz CPU clock: bytes = clock * clock_rate / (24 * 10_000_000).
     let denom: i64 = 240000000;
-    a.pre_acc += (clock as i64) * (a.clock_rate as i64);
+    a.pre_acc += (clock as i64) * (a.clock_rate);
     var req: i32 = 0;
     while a.pre_acc >= denom {
         a.pre_acc -= denom;
@@ -164,8 +164,8 @@ fn empty(a: X68kADPCM&) -> bool {
 }
 
 inline fn decay_one(v: i16) -> i16 {
-    if v > 0 { return (v - 1) as! i16; }
-    if v < 0 { return (v + 1) as! i16; }
+    if v > 0 { return (v - 1); }
+    if v < 0 { return (v + 1); }
     return 0;
 }
 
@@ -173,7 +173,7 @@ fn next_sample(a: X68kADPCM&) -> i16, i16 {
     if a.count > 0 {
         let r = a.right[a.rd];
         let l = a.left[a.rd];
-        a.rd = (a.rd + 1) % (ADPCM_RING as! i32);
+        a.rd = (a.rd + 1) % (ADPCM_RING);
         a.count -= 1;
         a.held_r = r;
         a.held_l = l;

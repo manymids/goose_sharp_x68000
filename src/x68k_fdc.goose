@@ -118,7 +118,7 @@ fn is_writing(fdc: X68kFDC&) -> bool {
 
 fn sector_bytes(n: u8) -> i32 {
     let shift = if n > 6 { 6 } else { n };
-    return 128 << (shift as i32);
+    return 128 << (shift);
 }
 
 fn fill_result7(fdc: X68kFDC&) {
@@ -155,13 +155,13 @@ fn next_track(fdc: X68kFDC&) {
     let mt = (fdc.cmd & FDC_US_MT) != 0;
     var done = false;
     if fdc.cur_r < fdc.eot {
-        fdc.cur_r = (fdc.cur_r + 1) as! u8;
+        fdc.cur_r = (fdc.cur_r + 1);
     } else if mt && fdc.cur_h == 0 {
         fdc.cur_h = 1;
         fdc.head = 1;
         fdc.cur_r = 1;
     } else {
-        fdc.cur_c = (fdc.cur_c + 1) as! u8;
+        fdc.cur_c = (fdc.cur_c + 1);
         if mt { fdc.cur_h = 0; fdc.head = 0; }
         fdc.cur_r = 1;
         done = true;
@@ -186,7 +186,7 @@ fn next_track(fdc: X68kFDC&) {
     let bytes = sector_bytes(fdc.cur_n);
     let c = fdc.cmd & 0x1F;
     if c == FDC_READ_DATA || c == FDC_READ_DELETED || c == FDC_READ_DIAGNOSTIC {
-        if disk::fd_read(drv, trk, fdc.cur_c as i32, fdc.cur_h as i32, fdc.cur_r as i32, fdc.cur_n as i32, fdc.data_buf[..bytes]) {
+        if disk::fd_read(drv, trk, fdc.cur_c, fdc.cur_h, fdc.cur_r, fdc.cur_n, fdc.data_buf[..bytes]) {
             fdc.data_pos = 0;
             fdc.phase = FdcPhase.Exec { len: bytes, writing: false };
             return;
@@ -214,7 +214,7 @@ fn write_buffer(fdc: X68kFDC&, last: bool) {
     }
     let trk = (fdc.cyl[drv] as i32) * 2 + fdc.head;
     let bytes = sector_bytes(fdc.cur_n);
-    let ok = disk::fd_write(drv, trk, fdc.cur_c as i32, fdc.cur_h as i32, fdc.cur_r as i32, fdc.cur_n as i32, fdc.data_buf[..bytes]);
+    let ok = disk::fd_write(drv, trk, fdc.cur_c, fdc.cur_h, fdc.cur_r, fdc.cur_n, fdc.data_buf[..bytes]);
     if !ok {
         fdc.st0 = FDC_ST0_AT | us;
         fdc.st1 = FDC_ST1_ND;
@@ -259,7 +259,7 @@ fn exec_cmd(fdc: X68kFDC&) {
     }
 
     let us = fdc.prm[0];
-    let unit: i32 = (us & 3) as i32;
+    let unit: i32 = (us & 3);
     let hd: i32 = if (us & FDC_US_HD) != 0 { 1 } else { 0 };
     fdc.drive = unit;
     fdc.head = hd;
@@ -388,7 +388,7 @@ fn exec_cmd(fdc: X68kFDC&) {
             fdc.phase = FdcPhase.Exec { len: bytes, writing: true };
             return;
         }
-        if disk::fd_read(drv, trk, fdc.cur_c as i32, fdc.cur_h as i32, fdc.cur_r as i32, fdc.cur_n as i32, fdc.data_buf[..bytes]) {
+        if disk::fd_read(drv, trk, fdc.cur_c, fdc.cur_h, fdc.cur_r, fdc.cur_n, fdc.data_buf[..bytes]) {
             fdc.data_pos = 0;
             fdc.st0 = us_bits;
             fdc.st1 = 0;
@@ -497,7 +497,7 @@ fn write(fdc: X68kFDC&, reg: i32, val: u8) {
     if r == 7 {
         // X68000 FDD drive select ($E94007): bit 7 = enable, bits 1..0 = drive
         if (val & 0x80) != 0 {
-            fdc.drv = (val & 3) as i32;
+            fdc.drv = (val & 3);
         } else {
             fdc.drv = -1;
         }
@@ -508,7 +508,7 @@ fn write(fdc: X68kFDC&, reg: i32, val: u8) {
         Idle => {
             fdc.cmd = val;
             fdc.prm_pos = 0;
-            let need = cmd_prm_len(val as i32);
+            let need = cmd_prm_len(val);
             if need == 0 {
                 exec_cmd(fdc);
             } else {
@@ -518,7 +518,7 @@ fn write(fdc: X68kFDC&, reg: i32, val: u8) {
         Result _ => {
             fdc.cmd = val;
             fdc.prm_pos = 0;
-            let need = cmd_prm_len(val as i32);
+            let need = cmd_prm_len(val);
             if need == 0 {
                 exec_cmd(fdc);
             } else {

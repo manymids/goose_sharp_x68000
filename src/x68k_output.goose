@@ -281,7 +281,7 @@ fn capture_push(samples: const i16[:]) {
     if n < frames { g_capture.truncated = true; }
     if n == 0 { return; }
     let at = g_capture.frames * 2;
-    copy_into(g_capture_buf[at..at + n * 2], samples[..n * 2]);
+    copy_from(g_capture_buf[at..at + n * 2], samples[..n * 2]);
     g_capture.frames += n;
 }
 

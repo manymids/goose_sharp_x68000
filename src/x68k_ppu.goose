@@ -38,11 +38,11 @@ inline fn read_u16_be(buf: const u8[:], off: i64) -> u16 {
 
 inline fn x68k_color_to_argb(grbi: u16, contrast: u8) -> u32 {
     if grbi == 0 { return 0; }
-    let g5: u32 = ((grbi >> 11) & 31) as u32;
-    let r5: u32 = ((grbi >> 6) & 31) as u32;
-    let b5: u32 = ((grbi >> 1) & 31) as u32;
-    let i1: u32 = (grbi & 1) as u32;
-    let c: u32 = (contrast & 15) as u32;
+    let g5: u32 = ((grbi >> 11) & 31);
+    let r5: u32 = ((grbi >> 6) & 31);
+    let b5: u32 = ((grbi >> 1) & 31);
+    let i1: u32 = (grbi & 1);
+    let c: u32 = (contrast & 15);
     let r6 = ((r5 << 1) | i1) * c / 15;
     let g6 = ((g5 << 1) | i1) * c / 15;
     let b6 = ((b5 << 1) | i1) * c / 15;
@@ -60,11 +60,11 @@ inline fn blend_half(a: u32, b: u32) -> u32 {
 }
 
 inline fn crtc_u16(mmu: M68kMMU&, idx: i64) -> i32 {
-    return (((mmu.crtc_regs[idx] as u32) << 8) | (mmu.crtc_regs[idx + 1] as u32)) as i32;
+    return (((mmu.crtc_regs[idx] as u32) << 8) | (mmu.crtc_regs[idx + 1])) as i32;
 }
 
 inline fn bg_u16(mmu: M68kMMU&, off: i64) -> i32 {
-    return (((mmu.bgreg[off] as u32) << 8) | (mmu.bgreg[off + 1] as u32)) as i32;
+    return (((mmu.bgreg[off] as u32) << 8) | (mmu.bgreg[off + 1])) as i32;
 }
 
 // ---- Text VRAM scanline renderer ----
@@ -81,8 +81,8 @@ fn render_text_line(ppu: X68kPPU&, mmu: M68kMMU&, width: i32, sy: i32, contrast:
     }
 
     for x in width {
-        let tx = (sx + (x as i32)) & 1023;
-        let byte_off = row_off + ((tx >> 3) as i64);
+        let tx = (sx + (x)) & 1023;
+        let byte_off = row_off + ((tx >> 3));
         let bit_shift = (7 - (tx & 7)) as u8;
         let p0 = (mmu.tvram[byte_off] >> bit_shift) & 1;
         let p1 = (mmu.tvram[byte_off + 0x20000] >> bit_shift) & 1;
@@ -117,11 +117,11 @@ fn render_graphic_line(ppu: X68kPPU&, mmu: M68kMMU&, width: i32, sy: i32, contra
         let gy = (sy + (crtc_u16(mmu, 0x1A) & 511)) & 511;
         let row_off: i64 = (gy as i64) * 1024;
         for x in width {
-            let gx = (gx0 + (x as i32)) & 511;
+            let gx = (gx0 + (x)) & 511;
             let off = row_off + (gx as i64) * 2;
             let lo = mmu.gvram[off];
             let hi = mmu.gvram[off + 1];
-            let grbi: u16 = ((hi as u16) << 8) | (lo as u16);
+            let grbi: u16 = ((hi as u16) << 8) | (lo);
             if grbi != 0 {
                 ppu.grp_line[x] = x68k_color_to_argb(grbi, contrast);
             }
@@ -154,8 +154,8 @@ fn render_graphic_line(ppu: X68kPPU&, mmu: M68kMMU&, width: i32, sy: i32, contra
             let gy = (sy + (crtc_u16(mmu, sc_off + 2) & 511)) & 511;
             let row_off: i64 = (gy as i64) * 1024;
             for x in width {
-                let gx = (gx0 + (x as i32)) & 511;
-                let off = row_off + (gx as i64) * 2 + (p_idx as i64);
+                let gx = (gx0 + (x)) & 511;
+                let off = row_off + (gx as i64) * 2 + (p_idx);
                 let idx = mmu.gvram[off] as i64;
                 if idx != 0 {
                     ppu.grp_line[x] = gpal[idx];
@@ -173,10 +173,10 @@ fn render_graphic_line(ppu: X68kPPU&, mmu: M68kMMU&, width: i32, sy: i32, contra
         let qy = (gy >> 9) & 1;
         let row_off: i64 = ((gy & 511) as i64) * 1024;
         for x in width {
-            let gx = (gx0 + (x as i32)) & 1023;
+            let gx = (gx0 + (x)) & 1023;
             let qx = (gx >> 9) & 1;
             let page = qy * 2 + qx;
-            let off = row_off + ((gx & 511) as i64) * 2 + ((page >> 1) as i64);
+            let off = row_off + ((gx & 511) as i64) * 2 + ((page >> 1));
             let b = mmu.gvram[off];
             let idx = (if (page & 1) != 0 { (b >> 4) & 15 } else { b & 15 }) as i64;
             if idx != 0 {
@@ -191,10 +191,10 @@ fn render_graphic_line(ppu: X68kPPU&, mmu: M68kMMU&, width: i32, sy: i32, contra
     if (vc2_lo & 0x0F) == 0 { return; }
     let gp_reg = mmu.vcreg[0x101];
     var pages: i32[4] = [0; 4];
-    pages[0] = (gp_reg & 3) as i32;
-    pages[1] = ((gp_reg >> 2) & 3) as i32;
-    pages[2] = ((gp_reg >> 4) & 3) as i32;
-    pages[3] = ((gp_reg >> 6) & 3) as i32;
+    pages[0] = (gp_reg & 3);
+    pages[1] = ((gp_reg >> 2) & 3);
+    pages[2] = ((gp_reg >> 4) & 3);
+    pages[3] = ((gp_reg >> 6) & 3);
 
     var place: i32 = 3;
     while place >= 0 {
@@ -207,7 +207,7 @@ fn render_graphic_line(ppu: X68kPPU&, mmu: M68kMMU&, width: i32, sy: i32, contra
             let byte_sel = (page >> 1) as i64;
             let hi_nib = (page & 1) != 0;
             for x in width {
-                let gx = (gx0 + (x as i32)) & 511;
+                let gx = (gx0 + (x)) & 511;
                 let b = mmu.gvram[row_off + (gx as i64) * 2 + byte_sel];
                 let idx = (if hi_nib { (b >> 4) & 15 } else { b & 15 }) as i64;
                 if idx != 0 {
@@ -270,7 +270,7 @@ fn render_bg_plane(ppu: X68kPPU&, mmu: M68kMMU&, plane: i32, width: i32, bg_line
         let fine_y = py & 15;
         let row_base = map_base + (tile_y as i64) * 128;
         for x in width {
-            let px = (x as i32) - bg_right + sc_x;
+            let px = (x) - bg_right + sc_x;
             let tile_x = (px >> 4) & 63;
             let fine_x = px & 15;
             let entry = read_u16_be(mmu.bgram[..], row_base + (tile_x as i64) * 2);
@@ -280,7 +280,7 @@ fn render_bg_plane(ppu: X68kPPU&, mmu: M68kMMU&, plane: i32, width: i32, bg_line
             let vflip = (entry & 0x8000) != 0;
             let fx = if hflip { 15 - fine_x } else { fine_x };
             let fy = if vflip { 15 - fine_y } else { fine_y };
-            let dot = mmu.bg_chr16[code * 256 + (fy as i64) * 16 + (fx as i64)] as i64;
+            let dot = mmu.bg_chr16[code * 256 + (fy as i64) * 16 + (fx)] as i64;
             if dot != 0 {
                 ppu.sp_line[x] = sp_pal[pal_bank + dot];
             }
@@ -290,7 +290,7 @@ fn render_bg_plane(ppu: X68kPPU&, mmu: M68kMMU&, plane: i32, width: i32, bg_line
         let fine_y = py & 7;
         let row_base = map_base + (tile_y as i64) * 128;
         for x in width {
-            let px = (x as i32) - bg_right + sc_x;
+            let px = (x) - bg_right + sc_x;
             let tile_x = (px >> 3) & 63;
             let fine_x = px & 7;
             let entry = read_u16_be(mmu.bgram[..], row_base + (tile_x as i64) * 2);
@@ -300,7 +300,7 @@ fn render_bg_plane(ppu: X68kPPU&, mmu: M68kMMU&, plane: i32, width: i32, bg_line
             let vflip = (entry & 0x8000) != 0;
             let fx = if hflip { 7 - fine_x } else { fine_x };
             let fy = if vflip { 7 - fine_y } else { fine_y };
-            let dot = mmu.bg_chr8[code * 64 + (fy as i64) * 8 + (fx as i64)] as i64;
+            let dot = mmu.bg_chr8[code * 64 + (fy as i64) * 8 + (fx)] as i64;
             if dot != 0 {
                 ppu.sp_line[x] = sp_pal[pal_bank + dot];
             }
@@ -330,7 +330,7 @@ fn render_sprites_pri(ppu: X68kPPU&, mmu: M68kMMU&, target_pri: i32, width: i32,
                     let px = sx + (dx as i32);
                     if px >= 0 && px < width {
                         let fx = if hflip { 15 - (dx as i32) } else { dx as i32 };
-                        let dot = mmu.bg_chr16[row + (fx as i64)] as i64;
+                        let dot = mmu.bg_chr16[row + (fx)] as i64;
                         if dot != 0 {
                             ppu.sp_line[px] = sp_pal[pal_bank + dot];
                         }
@@ -391,7 +391,7 @@ fn begin_frame(ppu: X68kPPU&, mmu: M68kMMU&) {
 }
 
 fn clear(ppu: X68kPPU&, argb: u32) {
-    let n = (ppu.screen_w as i64) * (ppu.screen_h as i64);
+    let n = (ppu.screen_w as i64) * (ppu.screen_h);
     let lim = if n > FB_PIXELS { FB_PIXELS } else { n };
     for i in lim {
         ppu.fb[i] = argb;
@@ -432,7 +432,7 @@ fn draw_line(ppu: X68kPPU&, mmu: M68kMMU&, sy: i32) {
     let p_gr = (pri_reg & 3) as i32;
 
     let bg_color = x68k_color_to_argb(read_u16_be(mmu.pal[..], 0x200), contrast) | 0xFF000000;
-    let dst_row: i64 = (sy as i64) * (width as i64);
+    let dst_row: i64 = (sy as i64) * (width);
 
     // Paint back-to-front (priority 3 down to 0)
     for x in width {

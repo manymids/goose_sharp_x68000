@@ -219,13 +219,13 @@ fn capture(emu: X68kEmulator&, bank: Bank, idx: i32) -> bool {
     // 先に新しい blob を作る。失敗したら前の内容がそのまま残る。
     let previous = g_spans[at];
     let blob = claim_blob(at, total_bytes(layout));
-    copy_into(section(layout, blob, SECTION_RAM), g_x68k_ram[..layout.ram_bytes]);
-    copy_into(section(layout, blob, SECTION_SRAM), g_sram[..]);
+    copy_from(section(layout, blob, SECTION_RAM), g_x68k_ram[..layout.ram_bytes]);
+    copy_from(section(layout, blob, SECTION_SRAM), g_sram[..]);
     for which in DISK_IMAGES {
-        copy_into(section(layout, blob, SECTION_IMAGES + which), disk::image(which));
+        copy_from(section(layout, blob, SECTION_IMAGES + which), disk::image(which));
     }
-    copy_into(section(layout, blob, SECTION_NATIVE), native[..]);
-    if layout.ext_bytes > 0 { copy_into(section(layout, blob, SECTION_EXT), g_m30_ext_mem[..]); }
+    copy_from(section(layout, blob, SECTION_NATIVE), native[..]);
+    if layout.ext_bytes > 0 { copy_from(section(layout, blob, SECTION_EXT), g_m30_ext_mem[..]); }
     if previous.len > 0 { g_blob_pool.free_slice(g_blob_pool[previous.at..previous.at + previous.len]); }
 
     let slot .= g_checkpoints[at];
@@ -255,12 +255,12 @@ fn restore(emu: X68kEmulator&, bank: Bank, idx: i32) -> bool {
     let slot .= g_checkpoints[at];
     let blob = blob_of(at);
     let layout .= slot.layout;
-    copy_into(g_x68k_ram[..layout.ram_bytes], section(layout, blob, SECTION_RAM));
-    copy_into(g_sram[..], section(layout, blob, SECTION_SRAM));
+    copy_from(g_x68k_ram[..layout.ram_bytes], section(layout, blob, SECTION_RAM));
+    copy_from(g_sram[..], section(layout, blob, SECTION_SRAM));
     disk::restore(slot.disk, section(layout, blob, SECTION_IMAGES), section(layout, blob, SECTION_IMAGES + 1),
         section(layout, blob, SECTION_IMAGES + 2));
     native_load(section(layout, blob, SECTION_NATIVE), true);
-    if layout.ext_bytes > 0 { copy_into(g_m30_ext_mem[..], section(layout, blob, SECTION_EXT)); }
+    if layout.ext_bytes > 0 { copy_from(g_m30_ext_mem[..], section(layout, blob, SECTION_EXT)); }
     emu.cpu = slot.cpu;
     emu.cpu30 = slot.cpu30;
     m30::g_pm = slot.pmmu30;
@@ -425,7 +425,7 @@ fn import_image(bank: Bank, idx: i32, data: u8[:]) -> StateFileError {
     guard record_ok(record[0], blob) else { return StateFileError.Rejected; }
 
     release_blob(at);
-    copy_into(claim_blob(at, blob.len), blob);
+    copy_from(claim_blob(at, blob.len), blob);
     g_checkpoints[at] = record[0];
     g_checkpoints[at].version = STATE_VERSION;
     g_checkpoints[at].saved = true;
