@@ -200,7 +200,7 @@ arcl のC実装（fmgen の YMF288 と `mercury.c`）に同じ書き込み、時
 
 `--cpu 68030` を付けると X68030 として起動します。CPU は 68030 の整数部で、実機と同じく MC68EC030（PMMU なし）です。arcl_windows_x68k が X68030 に使う Musashi（MAME 版、68030 の設定）と1命令ずつ比べて合わせています（照合の道具は [tools/m30/](tools/m30/README.md)）。
 
-- **ROM:** IPL ROM は `iplrom30.dat`（なければ `iplrom.dat`）。`$FC0000`〜`$FDFFFF` には `rom30.dat`（先頭8KBは内蔵SCSIのROM）を置き、内蔵SCSIのROMが入っていなければ `scsiinrom.dat` を重ねます。どちらもなければ IPL ROM の写しを置きます。`$FA0000`〜`$FAFFFF` は `$FF0000` からの IPL ROM の写しです。arcl と同じく、読み込んだ IPL ROM の `$FFFFFF` に機種の `$DC` を、`$FF09F8` にメインRAMの大きさを書き込みます。SRAM は `sram030.dat` です。
+- **ROM:** IPL ROM は `iplrom30.dat`（なければ `iplrom.dat`）。`$FC0000`〜`$FDFFFF` には `rom30.dat`（先頭8KBは内蔵SCSIのROM）を置き、内蔵SCSIのROMが入っていなければ `scsiinrom.dat` を重ねます。どちらもなければ IPL ROM の写しを置きます。`$FA0000`〜`$FAFFFF` は `$FF0000` からの IPL ROM の写しです。arcl と同じく、読み込んだ IPL ROM の `$FFFFFF` に機種の `$DC` を書き込みます。arcl は `$FF09F8` にメインRAMの大きさも書きますが、そこは空の SRAM に写す既定値の「SRAM 起動アドレス」なので、XEiJ と同じく書きません。SRAM は `sram030.dat` です。
 - **クロック:** `--cpu 68030` で起動したとき、クロックの指定がなければ 25MHz です（INI の `cpu` から X68030 で起動したときは、INI のクロック）。arcl の既定は10MHzなので、同じ条件で比べるときは `--clock 10` を付けます。
 - **拡張RAM:** `--ext-mem` で `$01000000` から16MB（TS-6BE16）を付けます。付けたときだけ番地を32ビットで見て、拡張RAMの外は24ビットに折り返します。
 - **バス:** バスエラーになるのは、メインRAMの大きさを超えた `$C00000` 未満の番地と、`$E80000`〜`$EFFFFF` の応答しない I/O の番地（68000 と同じ表。8ビットのポートの偶数番地のバイト、外付けSCSIのROMの `$EA0000`、MIDIボードの `$EAFA00` など）です。XEiJ と同じで、arcl とは違います（arcl はどれも0を返すので、ボードをバスエラーで探すソフトがボードありと思って止まります）。8ビットのポートへの偶数番地のワードは、68000 と同じく奇数番地のバイトだけに届きます。TVRAM は CRTC R21 の bit4〜7 が立つまで閉じていて、読むと0、書いても捨てます。IPL のテキストの初期化の途中だけはアドレスエラーにします。`$E8E00B` は `$DC` を返します。
