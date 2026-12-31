@@ -232,6 +232,8 @@ fn step_core(emu: X68kEmulator&) -> i32 {
         dmabus::exec_ch2(emu.mmu);
     }
     var cycles: i32 = 0;
+    // 68030 の待ちは測っていないので、68000 だけ払わせる。
+    if g_machine030 { emu.mmu.dma_steal40 = 0; } else { mmu::pay_dma_steal(emu.mmu); }
     if g_machine030 {
         emu.mmu.inst_pc = emu.cpu30.pc;
         cycles = m30::step(emu.cpu30, emu.mmu);

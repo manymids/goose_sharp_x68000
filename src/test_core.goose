@@ -242,6 +242,26 @@ fn test_short_branch_refresh() {
     check_eq("BRA.W to itself: 8 runs take 82 cycles", cyc as u32, 82);
 }
 
+// ADPCM の DMA が 1 バイト運ぶと、CPU は 12.1 サイクル待つ。1 命令に 2 サイクルまでずつ払う。
+fn test_adpcm_dma_steal() {
+    fresh();
+    let c .= g_mmu.dmac.ch[3];
+    c.csr = DMA_CSR_ACT;
+    c.ccr = 0;
+    c.mtc = 4;
+    c.mar = 0x2000;
+    c.dar = 0xE92003;
+    g_mmu.dma_steal40 = 0;
+    dmabus::exec_adpcm(g_mmu);
+    check_eq("ADPCM DMA: one byte steals 12.1 cycles", g_mmu.dma_steal40 as u32, 484);
+    check_eq("ADPCM DMA: the byte went", c.mtc as u32, 3);
+    let w = g_mmu.wait40;
+    mmu::pay_dma_steal(g_mmu);
+    check_eq("DMA steal: 2 cycles at most an instruction", (g_mmu.wait40 - w) as u32, 80);
+    check_eq("DMA steal: the rest is owed", g_mmu.dma_steal40 as u32, 404);
+    g_mmu.dma_steal40 = 0;
+}
+
 fn test_control_and_memory() {
     // MOVEQ #3,D0 / MOVEQ #0,D1 / loop: ADDQ.L #1,D1 / DBRA D0,loop
     run([0x7003, 0x7200, 0x5281, 0x51C8, 0xFFFC], 10);
@@ -1828,6 +1848,7 @@ fn main() {
     test_shifts_and_unary();
     test_control_and_memory();
     test_short_branch_refresh();
+    test_adpcm_dma_steal();
     test_exceptions();
     test_input();
     test_fdc_tables();

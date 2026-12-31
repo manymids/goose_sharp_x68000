@@ -99,6 +99,8 @@ struct M68kMMU {
     cur_ir: u16 = 0,
     // 今の命令のバスウェイト (1/40 サイクル単位。m68k::step が整数のサイクルを足す)。
     wait40: i32 = 0,
+    // DMA が CPU から取った時間のうち、まだ CPU に払わせていない分 (1/40 サイクル単位)。
+    dma_steal40: i32 = 0,
     // メイン RAM のこの番地未満はスーパーバイザ専用 ($E86001、8 KB 単位)。
     svs_limit: u32 = 0x2000,
     // $EAFF81-$EAFF89: $200000 から 256 KB ごとのスーパーバイザ専用ブロック (添字 = 番地 >> 18)。
@@ -445,6 +447,15 @@ fn check_wide(mmu: M68kMMU&, a: u32, write: bool) -> bool {
         return true;
     }
     return false;
+}
+
+// DMA の転送中は CPU がバスを使えない。DMA が取った時間を、1 命令に 2 サイクルまでずつ CPU の
+// ウェイトに回す (XEiJ はその場で CPU の時計を進めるが、ここでは少しずつ均す)。
+fn pay_dma_steal(mmu: M68kMMU&) {
+    if mmu.dma_steal40 <= 0 { return; }
+    let t = min(mmu.dma_steal40, 80);
+    mmu.wait40 += t;
+    mmu.dma_steal40 -= t;
 }
 
 // 68000 の X68000 で CPU のバスアクセス 1 回ごとのウェイト (1/40 サイクル単位。XEiJ mpuSetWait、

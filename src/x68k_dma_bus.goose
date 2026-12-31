@@ -222,6 +222,10 @@ fn adpcm_next_block(mmu: M68kMMU&) -> bool {
     return false;
 }
 
+// ADPCM の 1 バイトの転送で CPU が待つ時間 (1/40 サイクル単位)。XEiJ 0.26.10.08 の 10 MHz で、
+// 15.6 kHz と 10.4 kHz の再生中に RAM のループの回数が減った分から測った値 (1 バイトに 12.1 サイクル)。
+let ADPCM_STEAL40: i32 = 484;
+
 fn exec_adpcm(mmu: M68kMMU&) {
     let c .= mmu.dmac.ch[3];
     if !dmac::running(c) { return; }
@@ -234,6 +238,7 @@ fn exec_adpcm(mmu: M68kMMU&) {
     }
     let val = mmu.read8(c.mar);
     mmu.adpcm.write(c.dar, val);
+    mmu.dma_steal40 += ADPCM_STEAL40;
     bump(c.mar, c.scr, 0x04, 0x08, 1);
     bump(c.dar, c.scr, 0x01, 0x02, 1);
     c.mtc -= 1;
