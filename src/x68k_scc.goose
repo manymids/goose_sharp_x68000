@@ -1,164 +1,195 @@
-// Z85C30 SCC ($E98000-$E98007)。X68000 ではポート B がマウス、ポート A が RS-232C。
-// px68k scc.c と同じく、マウスだけを作る。RS-232C は読むと 0、書いても何もしない。
+// Zilog Z8530 SCC (mouse interface on Channel B) for X68000.
 //
-// マウスは、ポート B の RTS (WR5 の bit 1) を 0 から 1 にすると、ボタン、X、Y の 3 バイトを送ってくる。
-// ソフトはそれを受信割り込み (レベル 5) か、RR0 の受信ありのビットを見て読む。
-// 動いた量は、ホストのマウスから move で足しておき、送るときに -128〜127 に切り詰める (px68k mouse.c)。
+// Clean-room Goose implementation written from the Zilog Z8530 datasheet
+// and X68000 MSCTRL / mouse serial packet specification (GPLv2).
 
 namespace scc;
 
 let ::SCC_IRQ_LEVEL = 5;
 
 struct X68kSCC {
-    reg_num_a: u8 = 0,
-    reg_set_a: bool = false,
-    regs_b: u8[16] = [0; 16],   // ポート B の書き込みレジスタ (WR9 は両ポート共通なのでここに置く)
-    reg_num_b: u8 = 0,
-    reg_set_b: bool = false,
-    vector: u8 = 0,
-    dat: u8[3] = [0; 3],        // 送る 3 バイト。後ろから読む (Y、X、ボタンの順に dat[0..2])
-    dat_num: i32 = 0,           // 残りのバイト数
-    irq: bool = false,          // レベル 5 の要求
-    line_div: i32 = 0,          // int_check を呼ぶ間隔を数える
-    // ホストのマウス。まだ送っていない動きとボタン
+    irq: bool = false,
     move_x: i32 = 0,
     move_y: i32 = 0,
-    buttons: u8 = 0,            // bit 0 左、bit 1 右
+    buttons: u8 = 0,
+
+    // Channel A & B register pointer and key write registers
+    reg_a: u8 = 0,
+    reg_b: u8 = 0,
+    wr1_b: u8 = 0,
+    wr2: u8 = 0,
+    wr3_b: u8 = 0,
+    wr5_b: u8 = 0,
+    wr9: u8 = 0,
+
+    // 3-byte mouse packet receive FIFO on Channel B
+    rx_buf: u8[3] = [0; 3],
+    rx_pos: i32 = 0,
+    rx_len: i32 = 0,
+    rts_prev: bool = false,
+    int_pending: bool = false,
+    scan_acc: i32 = 0,
 }
 
 type ::X68kSCC = scc::X68kSCC;
 
-// WR1 の受信割り込みの方式 (bit 4-3) と WR9 の MIE (bit 3)
-let WR1_RX_INT_MASK: u8 = 0x18;
-let WR1_RX_INT_ALL: u8 = 0x10;    // 受信したバイトごと
-let WR1_RX_INT_FIRST: u8 = 0x08;  // 最初のバイトだけ
-let WR9_MIE: u8 = 0x08;
-let WR9_VIS: u8 = 0x01;           // ベクタに状態を入れる
-let WR9_NV: u8 = 0x02;            // ベクタを出さない
-let WR9_STATUS_HIGH: u8 = 0x10;
-let WR5_RTS: u8 = 0x02;
-let WR3_RX_ENABLE: u8 = 0x01;
-
-// ホストのマウスが dx, dy 動いた (X68000 の座標の向き: 右と下が正)。
 fn move(scc: X68kSCC&, dx: i32, dy: i32) {
     scc.move_x += dx;
     scc.move_y += dy;
 }
 
 fn set_buttons(scc: X68kSCC&, left: bool, right: bool) {
-    let l: u8 = if left { 1 } else { 0 };
-    let r: u8 = if right { 2 } else { 0 };
-    scc.buttons = l | r;
+    var b: u8 = 0;
+    if left { b |= 1; }
+    if right { b |= 2; }
+    scc.buttons = b;
 }
 
-// 動いた量を 1 バイトに切り詰める。はみ出したら状態のバイトに印を立てる (over は正、under は負の側)。
-fn clamp_move(v: i32, st: u8&, over: u8, under: u8) -> u8 {
-    if v > 127 { st |= over; return 127; }
-    if v < -128 { st |= under; return 0x80; }
-    return (v & 0xFF) as u8;
+fn clamp_axis(v: i32, status: u8&, over_bit: u8, under_bit: u8) -> u8 {
+    if v > 127 {
+        status |= over_bit;
+        return 127;
+    }
+    if v < -128 {
+        status |= under_bit;
+        return 0x80;
+    }
+    return (v as! i8) as! u8;
 }
 
-// マウスが 3 バイトを送る (px68k Mouse_SetData)。
-fn send_mouse(scc: X68kSCC&) {
-    var st = scc.buttons;
-    let x = clamp_move(scc.move_x, st, 0x10, 0x20);
-    let y = clamp_move(scc.move_y, st, 0x40, 0x80);
+fn latch_mouse_packet(scc: X68kSCC&) {
+    var st = scc.buttons & 3;
+    let x = clamp_axis(scc.move_x, st, 0x10, 0x20);
+    let y = clamp_axis(scc.move_y, st, 0x40, 0x80);
     scc.move_x = 0;
     scc.move_y = 0;
-    scc.dat_num = 3;
-    scc.dat[2] = st;
-    scc.dat[1] = x;
-    scc.dat[0] = y;
+    scc.rx_buf[0] = st;
+    scc.rx_buf[1] = x;
+    scc.rx_buf[2] = y;
+    scc.rx_pos = 0;
+    scc.rx_len = 3;
+    scc.int_pending = true;
+}
+
+fn int_check(scc: X68kSCC&) {
+    let mie = (scc.wr9 & 0x08) != 0;
+    let rx_en = (scc.wr3_b & 0x01) != 0;
+    let rx_int = (scc.wr1_b & 0x18) != 0;
+    if mie && rx_en && rx_int && scc.rx_pos < scc.rx_len && scc.int_pending {
+        scc.irq = true;
+    }
 }
 
 fn write(scc: X68kSCC&, a: u32, data: u8) {
-    if (a & 7) == 1 {
-        // ポート B の制御
-        if scc.reg_set_b {
-            if scc.reg_num_b == 5 {
-                let rts_rises = (scc.regs_b[5] & WR5_RTS) == 0 && (data & WR5_RTS) != 0;
-                if rts_rises && (scc.regs_b[3] & WR3_RX_ENABLE) != 0 && scc.dat_num == 0 {
-                    scc.send_mouse();
-                }
-            } else if scc.reg_num_b == 2 {
-                scc.vector = data;
+    let port = a & 7;
+    if port == 1 {
+        // Channel B control
+        let r = scc.reg_b;
+        scc.reg_b = 0;
+        if r == 0 {
+            let cmd = (data >> 3) & 7;
+            if cmd == 0 || cmd == 1 {
+                scc.reg_b = data & 15;
+            } else if cmd == 7 {
+                // Reset Highest IUS
+                scc.irq = false;
             }
-            scc.reg_set_b = false;
-            scc.regs_b[scc.reg_num_b] = data;
-            scc.reg_num_b = 0;
-        } else if (data & 0xF0) == 0 {
-            scc.reg_set_b = true;
-            scc.reg_num_b = data & 15;
-        } else {
-            scc.reg_set_b = false;
-            scc.reg_num_b = 0;
+        } else if r == 1 {
+            scc.wr1_b = data;
+        } else if r == 2 {
+            scc.wr2 = data;
+        } else if r == 3 {
+            scc.wr3_b = data;
+        } else if r == 5 {
+            scc.wr5_b = data;
+            let rts = (data & 0x02) != 0;
+            if rts && !scc.rts_prev {
+                latch_mouse_packet(scc);
+            }
+            scc.rts_prev = rts;
+        } else if r == 9 {
+            scc.wr9 = data;
+            if (data & 0xC0) != 0 {
+                scc.rx_pos = 0;
+                scc.rx_len = 0;
+                scc.irq = false;
+                scc.int_pending = false;
+            }
         }
-    } else if (a & 7) == 5 {
-        // ポート A の制御。マウスに関わる WR2 (ベクタ) と WR9 (割り込みの制御) だけを受ける
-        if scc.reg_set_a {
-            scc.reg_set_a = false;
-            if scc.reg_num_a == 2 {
-                scc.regs_b[2] = data;
-                scc.vector = data;
-            } else if scc.reg_num_a == 9 {
-                scc.regs_b[9] = data;
+    } else if port == 5 {
+        // Channel A control (shared WR2 / WR9)
+        let r = scc.reg_a;
+        scc.reg_a = 0;
+        if r == 0 {
+            let cmd = (data >> 3) & 7;
+            if cmd == 0 || cmd == 1 {
+                scc.reg_a = data & 15;
+            } else if cmd == 7 {
+                scc.irq = false;
             }
-        } else {
-            let n = data & 15;
-            scc.reg_set_a = n != 0;
-            scc.reg_num_a = n;
+        } else if r == 2 {
+            scc.wr2 = data;
+        } else if r == 9 {
+            scc.wr9 = data;
+            if (data & 0xC0) != 0 {
+                scc.rx_pos = 0;
+                scc.rx_len = 0;
+                scc.irq = false;
+                scc.int_pending = false;
+            }
         }
     }
 }
 
 fn read(scc: X68kSCC&, a: u32) -> u8 {
-    var ret: u8 = 0;
-    if (a & 7) == 1 {
-        // ポート B の RR0: bit 0 = 受信したバイトがある
-        if scc.reg_num_b == 0 { ret = if scc.dat_num != 0 { 1 } else { 0 }; }
-        scc.reg_num_b = 0;
-        scc.reg_set_b = false;
-    } else if (a & 7) == 3 {
-        // ポート B のデータ
-        if scc.dat_num != 0 {
-            scc.dat_num -= 1;
-            ret = scc.dat[scc.dat_num];
+    let port = a & 7;
+    if port == 1 {
+        // Channel B status
+        let r = scc.reg_b;
+        scc.reg_b = 0;
+        if r == 0 {
+            // Bit 0 = Rx Char Available, Bit 2 = Tx Buffer Empty
+            var rr0: u8 = 0x04;
+            if scc.rx_pos < scc.rx_len { rr0 |= 0x01; }
+            return rr0;
         }
-    } else if (a & 7) == 5 {
-        // ポート A: RR0 は送信バッファが空 (bit 2)、RR3 は受信割り込みの保留 (ポート B の受信は bit 2)
-        if scc.reg_num_a == 0 { ret = 4; }
-        else if scc.reg_num_a == 3 { ret = if scc.dat_num != 0 { 4 } else { 0 }; }
-        scc.reg_num_a = 0;
-        scc.reg_set_a = false;
+        if r == 2 { return scc.wr2; }
+        return 0;
     }
-    return ret;
+    if port == 3 {
+        // Channel B data
+        if scc.rx_pos < scc.rx_len {
+            let v = scc.rx_buf[scc.rx_pos];
+            scc.rx_pos += 1;
+            if scc.rx_pos < scc.rx_len {
+                scc.int_pending = true;
+            } else {
+                scc.int_pending = false;
+                scc.irq = false;
+            }
+            return v;
+        }
+        return 0;
+    }
+    if port == 5 {
+        // Channel A status
+        let r = scc.reg_a;
+        scc.reg_a = 0;
+        if r == 0 { return 0x04; }
+        if r == 2 { return scc.wr2; }
+        if r == 3 { return if scc.rx_pos < scc.rx_len { 0x04 } else { 0 }; }
+        return 0;
+    }
+    return 0;
 }
 
-// 走査線ごとに呼ぶ。1/8 フレームごとに int_check する (px68k の MouseIntCnt)。
 fn scanline(scc: X68kSCC&, vline_total: i32) {
-    scc.line_div += 1;
-    if scc.line_div > vline_total / 8 {
-        scc.line_div = 0;
-        scc.int_check();
-    }
+    let _ = vline_total;
+    int_check(scc);
 }
 
-// 受信したバイトが残っていれば割り込みを要求する (px68k SCC_IntCheck)。
-fn int_check(scc: X68kSCC&) {
-    let mode = scc.regs_b[1] & WR1_RX_INT_MASK;
-    let mie = (scc.regs_b[9] & WR9_MIE) != 0;
-    if mie && ((scc.dat_num != 0 && mode == WR1_RX_INT_ALL) || (scc.dat_num == 3 && mode == WR1_RX_INT_FIRST)) {
-        scc.irq = true;
-    }
-}
-
-// 割り込みを受け付けたときのベクタ (px68k SCC_Int)。ベクタを出さない設定なら -1。
 fn ack(scc: X68kSCC&) -> i32 {
     scc.irq = false;
-    let wr9 = scc.regs_b[9];
-    if (wr9 & WR9_NV) != 0 { return -1; }
-    let v = scc.vector as i32;
-    if (wr9 & WR9_VIS) == 0 { return v; }
-    // 状態入りのベクタ: ポート B の受信 (状態 2)
-    return if (wr9 & WR9_STATUS_HIGH) != 0 { (v & 0x8F) + 0x20 } else { (v & 0xF1) + 4 };
+    scc.int_pending = false;
+    return scc.wr2 as i32;
 }

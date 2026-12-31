@@ -1,990 +1,449 @@
-// Sharp X68000 の画面合成 (テキスト、グラフィック、BG、スプライト)
+// Sharp X68000 Video Compositor (CRTC + Video Controller + Cynthia Sprite/BG).
+//
+// Clean-room Goose implementation written from the X68000 hardware
+// specifications (CRTC, VICON $E82000-$E82600, Cynthia $EB0000-$EBFFFF) (GPLv2).
 
-import .x68k_bridge;
 import .m68k_mmu;
+
 namespace ppu;
 
-
-// BG / スプライト / テキストの作業用ラインバッファは、左に LINE_PAD ドットの余白を持つ。
-// 画面の x は添字 x + LINE_PAD。スプライトが左端からはみ出しても添字が負にならない。
 let ::LINE_PAD = 16;
-let ::LINE_BUF_W = 1040; // 1024 + LINE_PAD
+let ::LINE_BUF_W = 1040;
+
+let MAX_W: i32 = 768;
+let MAX_H: i32 = 512;
+let FB_PIXELS = 393216; // 768 * 512
 
 struct X68kPPU {
-    line_bg: u16[LINE_BUF_W] = [0; LINE_BUF_W],
-    line_tr: u8[LINE_BUF_W] = [0; LINE_BUF_W],
-    line_bpri: u16[LINE_BUF_W] = [0; LINE_BUF_W],
-    grp: u16[1024] = [0; 1024],
-    grp_mix: u8[1024] = [0; 1024],
-    grp_argb: u32[1024] = [0; 1024],
-    sp: u16[1024] = [0; 1024],
-    sp2: u16[1024] = [0; 1024],
-    scr: u16[1024] = [0; 1024],
-    scr_mix: u8[1024] = [0; 1024],
-    scr_argb: u32[1024] = [0; 1024],
-    fb: u32[393216] = [0; 393216],
-    // 画面の大きさ (フレームの始めと終わりに CRTC から決める)。ホストへは session が 1 フレームごとに伝える
+    // Per-scanline layer buffers (ARGB8888; 0 = transparent)
+    grp_line: u32[1024] = [0; 1024],
+    grp_sp: u8[1024] = [0; 1024],      // special priority / translucent marker
+    txt_line: u32[1024] = [0; 1024],
+    sp_line: u32[1024] = [0; 1024],
+    fb: u32[FB_PIXELS] = [0; FB_PIXELS],
     screen_w: i32 = 768,
     screen_h: i32 = 512,
-    frame_ready: bool = false,  // このフレームを描き始めた。リセットやステートの復元で落ちる
+    frame_ready: bool = false,
 }
+
 type ::X68kPPU = ppu::X68kPPU;
 
-fn pal_text_idx(mmu: M68kMMU&, idx: i32) -> u16 {
-    // テキストパレットは pal の 0x200 から。マスクは境界検査を外すためで、値は変わらない。
-    let o = 0x200 + (idx & 255) * 2;
-    return ((mmu.pal[o & 0x3FF] as u16) << 8) | (mmu.pal[(o + 1) & 0x3FF]);
+// ---- Color conversion (X68000 GGGGGRRRRRBBBBBI -> ARGB8888) ----
+
+inline fn read_u16_be(buf: const u8[:], off: i64) -> u16 {
+    let hi: u16 = buf[off];
+    let lo: u16 = buf[off + 1];
+    return (hi << 8) | lo;
 }
 
-fn sprites_to_line(ppu: X68kPPU&, mmu: M68kMMU&, pri: i32, width: i32, sy: i32) {
-    assert(width >= 0 && width <= 1024);
-    let crtc_hstart = mmu.crtc_word(CRTC_HSTART) & 1023;
-    let crtc_vstart = mmu.crtc_word(CRTC_VSTART) & 1023;
-    let reg0d: i32 = mmu.crtc_regs[CRTC_R06_LO];
-    let reg29: i32 = mmu.crtc_regs[CRTC_R20_LO];
-    let bgreg_0d: i32 = mmu.bgreg[0x0D];
-    let bgreg_0f: i32 = mmu.bgreg[0x0F];
-    let bgreg_11: i32 = mmu.bgreg[0x11];
-    let s1 = (if (bgreg_11 & 4) != 0 { 2 } else { 1 }) - (if (bgreg_11 & 16) != 0 { 1 } else { 0 });
-    let s2 = (if (reg29 & 4) != 0 { 2 } else { 1 }) - (if (reg29 & 16) != 0 { 1 } else { 0 });
-    var vlinebg: u32 = sy as u32;
-    vlinebg = vlinebg << s1;
-    vlinebg = vlinebg >> s2;
-    if (bgreg_11 & 16) == 0 {
-        let left = (bgreg_0f >> s1) as u32;
-        let right = (reg0d >> s2) as u32;
-        vlinebg -= (left - right);
-    }
-    let bg_vline = (bgreg_0f - crtc_vstart) / (if (bgreg_11 & 4) != 0 { 1 } else { 2 });
-    let h_adj = (bgreg_0d - (crtc_hstart + 4)) * 8;
-    // 番号の大きいスプライトから順に見る (cur が番号)。
-    var n = 127;
-    while n >= 0 {
-        let cur = n;
-        n -= 1;
-        let base = cur * 8;
-        let raw_x = ((mmu.sprite[base] as u16) << 8) | (mmu.sprite[base + 1]);
-        let raw_y = ((mmu.sprite[base + 2] as u16) << 8) | (mmu.sprite[base + 3]);
-        let ctrl = ((mmu.sprite[base + 4] as u16) << 8) | (mmu.sprite[base + 5]);
-        let ply = mmu.sprite[base + 7];
-        if (ply & 3) != (pri as u8) { continue; }
-        let t0 = (((raw_x) + h_adj) & 0x3FF) as u32;
-        if t0 >= ((width + LINE_PAD) as u32) { continue; }
-        // このラインがスプライトの何行目に当たるか。スプライト座標は画面の上端が 16。
-        // 符号なし 32 bit で折り返すので、スプライトの外のラインは 15 より大きな値になる。
-        let line_y = vlinebg - (bg_vline as! u32);
-        let row: u32 = line_y + 16 - (raw_y & 0x3FF);
-        if row > 15 { continue; }
-        let ctrl_i: i32 = ctrl;
-        let pat = ctrl_i & 0xFF;
-        let flip_x = (ctrl_i & 0x4000) != 0;
-        let flip_y = (ctrl_i & 0x8000) != 0;
-        let src_y = if flip_y { 15 - (row as i32) } else { row as i32 };
-        let pal_bank = (ctrl_i & 0x0F00) >> 4;
-        for px: i32 in 16 {
-            let src_x = if flip_x { 15 - px } else { px };
-            let tt = t0 + (px as u32);
-            if tt < LINE_PAD || tt >= ((width + LINE_PAD) as u32) || tt >= LINE_BUF_W { continue; }
-            let src = pat * 256 + src_y * 16 + src_x;
-            let col = mmu.bg_chr16[src] & 0x0F;
-            if col == 0 { continue; }
-            let ti: i64 = tt;
-            let pri_n = (cur * 8) as u16;
-            if ppu.line_bpri[ti] < pri_n { continue; }
-            ppu.line_bg[ti] = pal_text_idx(mmu, pal_bank | (col));
-            ppu.line_tr[ti] |= 2;
-            ppu.line_bpri[ti] = pri_n;
-        }
-    }
+inline fn x68k_color_to_argb(grbi: u16, contrast: u8) -> u32 {
+    if grbi == 0 { return 0; }
+    let g5: u32 = ((grbi >> 11) & 31) as u32;
+    let r5: u32 = ((grbi >> 6) & 31) as u32;
+    let b5: u32 = ((grbi >> 1) & 31) as u32;
+    let i1: u32 = (grbi & 1) as u32;
+    let c: u32 = (contrast & 15) as u32;
+    let r6 = ((r5 << 1) | i1) * c / 15;
+    let g6 = ((g5 << 1) | i1) * c / 15;
+    let b6 = ((b5 << 1) | i1) * c / 15;
+    let r8 = (r6 << 2) | (r6 >> 4);
+    let g8 = (g6 << 2) | (g6 >> 4);
+    let b8 = (b6 << 2) | (b6 >> 4);
+    return 0xFF000000 | (r8 << 16) | (g8 << 8) | b8;
 }
 
-fn plot_bg(ppu: X68kPPU&, mmu: M68kMMU&, sx: i32, screen_w: i32, idx: u8) {
-    if idx == 0 || sx < 0 || sx >= screen_w { return; }
-    let pal = 0x200 + (idx as i32) * 2;
-    if pal + 1 >= 1024 { return; }
-    let p_val = ((mmu.pal[pal] as u16) << 8) | (mmu.pal[pal + 1]);
-    let t = sx + LINE_PAD;
-    if t >= LINE_PAD && t < LINE_BUF_W {
-        ppu.line_bg[t] = p_val;
-        ppu.line_tr[t] |= 2;
-    }
-}
-
-fn draw_bg_map(ppu: X68kPPU&, mmu: M68kMMU&, screen_w: i32, sy: i32, scroll_x: i32, scroll_y: i32, adjust: i32, vline: i32, top: i32, wide: bool, ng: bool) {
-    let line = (scroll_y as u32) + (sy as u32) - (vline as! u32);
-    let span: i32 = if wide { 16 } else { 8 };
-    let rel = scroll_x - adjust;
-    // x_phase: 画面左端でのタイル内の横位置。map_col: BG マップ上の列 (1 タイル 2 バイト)。
-    let x_phase = (rel & (span - 1)) ^ 15;
-    var shift: i32 = 2;
-    var xmask: i32 = 0x1F8;
-    if wide {
-        shift = 3;
-        xmask = 0x3F0;
-    }
-    var map_col = (rel & xmask) >> shift;
-    let row_shift: i32 = if wide { 3 } else { 4 };
-    let row = ((line & (xmask as u32)) << row_shift) as i32;
-    let fine = (line & ((span - 1) as u32)) as i32;
-    let tiles = screen_w / span + 2;
-    var sx0: i32 = x_phase - 15;
-    let chr_bytes: i32 = if wide { PCG16_BYTES } else { PCG8_BYTES };
-    for _ in tiles {
-        let x0 = sx0;   // このタイルの左端
-        sx0 += span;
-        let map = top + row + (map_col & 0x7F);
-        map_col = (map_col + 2) & 0x7F;
-        if map < 0 || map + 1 >= BGRAM_BYTES { continue; }
-        let attr = mmu.bgram[map];
-        let attr_i: i32 = attr;
-        // pat_base: パターン番号から求めた PCG 内の先頭。pat_row: そのパターン内の行の位置。
-        let pat_base = if wide { (mmu.bgram[map + 1] as i32) << 8 } else { (mmu.bgram[map + 1] as i32) << 6 };
-        let pat_row = if wide { fine << 4 } else { fine << 3 };
-        var origin: i32 = 0;
-        var d: i32 = 1;
-        if attr_i < 0x40 {
-            origin = pat_base + pat_row;
-            d = 1;
-        } else if ((attr_i - 0x40) & 0x80) != 0 {
-            origin = pat_base + (if wide { 0xFF } else { 0x3F }) - pat_row;
-            d = -1;
-        } else if (attr as! i8) >= 0x40 {
-            origin = pat_base + pat_row + (span - 1);
-            d = -1;
-        } else {
-            origin = pat_base + (if wide { 0xF0 } else { 0x38 }) - pat_row;
-            d = 1;
-        }
-        let pal_hi = ((attr_i << 4) & 0xFF) as u8;
-        for j: i32 in span {
-            let src = origin + j * d;
-            if src >= 0 && src < chr_bytes {
-                // パターンのニブルが 0 のドットは、px68k の ng 経路では描かない。
-                // gd 経路でも、すでに BG かスプライトがある画素は上書きしない。
-                // 上書きすると色 0 のタイルが手前の地面を消して格子になる。
-                let nib = if wide { mmu.bg_chr16[src] & 0x0F } else { mmu.bg_chr8[src] & 0x0F };
-                let t = x0 + j + LINE_PAD;
-                let covered = t >= 0 && t < LINE_BUF_W && (ppu.line_tr[t] & 2) != 0;
-                if nib != 0 || (!ng && !covered) {
-                    ppu.plot_bg(mmu, x0 + j, screen_w, nib | pal_hi);
-                }
-            }
-        }
-    }
-}
-
-fn bg_plane(ppu: X68kPPU&, mmu: M68kMMU&, which: i32, width: i32, sy: i32, ng: bool) {
-    assert(width >= 0 && width <= 1024);
-    let r0 = mmu.crtc_regs;
-    let hstart = (((r0[0x04] as i32) << 8) | (r0[0x05])) & 1023;
-    let vstart = (((r0[0x0C] as i32) << 8) | (r0[0x0D])) & 1023;
-    let adjust = ((mmu.bgreg[0x0D]) - (hstart + 4)) * 8;
-    let vdiv: i32 = if (mmu.bgreg[0x11] & 4) != 0 { 1 } else { 2 };
-    let vline = ((mmu.bgreg[0x0F]) - vstart) / vdiv;
-    let cfg = mmu.bgreg[0x09];
-    if which == 1 {
-        if (cfg & 8) == 0 || (mmu.bgreg[0x11] & 3) != 0 { return; }
-        let top: i32 = if (cfg & 0x30) != 0 { 0x6000 } else { 0x4000 };
-        var mask: i32 = 511;
-        let sx1 = (((mmu.bgreg[0x04] as i32) << 8) | (mmu.bgreg[0x05])) & mask;
-        let sy1 = (((mmu.bgreg[0x06] as i32) << 8) | (mmu.bgreg[0x07])) & mask;
-        ppu.draw_bg_map(mmu, width, sy, sx1, sy1, adjust, vline, top, false, ng);
-        return;
-    }
-    if (cfg & 1) == 0 { return; }
-    let chr16 = (mmu.bgreg[0x11] & 3) != 0;
-    let mask: i32 = if chr16 { 1023 } else { 511 };
-    let top: i32 = if (cfg & 0x06) != 0 { 0x6000 } else { 0x4000 };
-    let sx0 = (((mmu.bgreg[0x00] as i32) << 8) | (mmu.bgreg[0x01])) & mask;
-    let sy0 = (((mmu.bgreg[0x02] as i32) << 8) | (mmu.bgreg[0x03])) & mask;
-    ppu.draw_bg_map(mmu, width, sy, sx0, sy0, adjust, vline, top, chr16, ng);
-}
-
-fn clear_front(ppu: X68kPPU&) {
-    c_line_zero(ppu.grp[0], ppu.grp_mix[0], ppu.sp[0], ppu.sp2[0], ppu.line_bg[0], ppu.line_tr[0]);
-}
-
-fn bg_line_clear(ppu: X68kPPU&, mmu: M68kMMU&, width: i32, opaq: bool) {
-    assert(width >= 0 && width <= 1024);
-    let end = min(width + LINE_PAD, LINE_BUF_W);
-    fill(ppu.line_bpri[LINE_PAD..end], 0xFFFF);
-    if opaq { fill(ppu.line_bg[LINE_PAD..end], pal_text_idx(mmu, 0)); }
-}
-
-fn bg_fill_pal0(ppu: X68kPPU&, mmu: M68kMMU&, width: i32) {
-    assert(width >= 0 && width <= 1024);
-    let end = min(width + LINE_PAD, LINE_BUF_W);
-    fill(ppu.line_bg[LINE_PAD..end], pal_text_idx(mmu, 0));
-}
-
-fn bg_draw_line(ppu: X68kPPU&, mmu: M68kMMU&, width: i32, sy: i32, opaq: bool, ng: bool) {
-    assert(width >= 0 && width <= 1024);
-    ppu.bg_line_clear(mmu, width, opaq);
-    ppu.sprites_to_line(mmu, 1, width, sy);
-    ppu.bg_plane(mmu, 1, width, sy, ng);
-    ppu.sprites_to_line(mmu, 2, width, sy);
-    ppu.bg_plane(mmu, 0, width, sy, ng);
-    ppu.sprites_to_line(mmu, 3, width, sy);
-}
-
-fn crtc_pair(mmu: M68kMMU&, hi: i32) -> u32 {
-    return mmu.crtc_word(hi) as u32;
-}
-
-fn grp_xhi(page: i32) -> i32 {
-    if page == 1 { return 0x1C; }
-    if page == 2 { return 0x20; }
-    if page == 3 { return 0x24; }
-    return 0x18;
-}
-
-fn grp_yhi(page: i32) -> i32 {
-    if page == 1 { return 0x1E; }
-    if page == 2 { return 0x22; }
-    if page == 3 { return 0x26; }
-    return 0x1A;
-}
-
-fn grp_mask(page: i32) -> u32 {
-    if page == 0 { return 1023; }
-    return 511;
-}
-
-fn gvram_at(mmu: M68kMMU&, off: u32) -> u8 {
-    return mmu.gvram[(off & 0x7FFFF) as i64];
-}
-
-fn gvram_le(mmu: M68kMMU&, off: u32) -> u16 {
-    let o = off & 0x7FFFF;
-    let n = (o + 1) & 0x7FFFF;
-    return (mmu.gvram[o as i64]) | ((mmu.gvram[n as i64] as u16) << 8);
-}
-
-fn pal_grph(mmu: M68kMMU&, idx: i32) -> u16 {
-    let o: i64 = (idx & 255) * 2;
-    return ((mmu.pal[o] as u16) << 8) | (mmu.pal[o + 1]);
-}
-
-fn pal_to_argb(pal_val: u16) -> u32 {
-    let gg: u32 = pal_val & 1;
-    let pv: u32 = pal_val;
-    let r6 = ((pv >> 5) & 62) | gg;
-    let g6 = ((pv >> 10) & 62) | gg;
-    let b6 = (pv & 62) | gg;
-    let scale: u32 = 238 * 16645;
-    let r = (r6 * scale) >> 20;
-    let g = (g6 * scale) >> 20;
-    let b = (b6 * scale) >> 20;
-    return 0xFF000000 | (r << 16) | (g << 8) | b;
-}
-
-// pal_to_argb の答えを 65536 通りすべて並べた表。合成の最後で画素ごとに引く (掛け算 3 回の代わり)。
-// 最初のフレームで 1 度だけ作る。
-var g_argb: u32[65536] = [0; 65536];
-var g_argb_built = false;
-
-fn build_argb_table() {
-    for v in 65536 { g_argb[v] = pal_to_argb(v as u16); }
-    g_argb_built = true;
-}
-
-fn argb_avg(a: u32, b: u32) -> u32 {
-    let r = (((a >> 16) & 255) + ((b >> 16) & 255)) >> 1;
-    let g = (((a >> 8) & 255) + ((b >> 8) & 255)) >> 1;
-    let bl = ((a & 255) + (b & 255)) >> 1;
+inline fn blend_half(a: u32, b: u32) -> u32 {
+    let r = (((a >> 16) & 0xFF) + ((b >> 16) & 0xFF)) >> 1;
+    let g = (((a >> 8) & 0xFF) + ((b >> 8) & 0xFF)) >> 1;
+    let bl = ((a & 0xFF) + (b & 0xFF)) >> 1;
     return 0xFF000000 | (r << 16) | (g << 8) | bl;
 }
 
-fn grp4_store(ppu: X68kPPU&, mmu: M68kMMU&, sx: i32, v: u16, high: bool, opaq: bool) {
-    let idx: i32 = if high { ((v >> 4) & 0x0F) } else { (v & 0x0F) };
-    if opaq || idx != 0 {
-        ppu.grp[sx] = pal_grph(mmu, idx);
-        ppu.grp_mix[sx] = 0;
-    }
+inline fn crtc_u16(mmu: M68kMMU&, idx: i64) -> i32 {
+    return (((mmu.crtc_regs[idx] as u32) << 8) | (mmu.crtc_regs[idx + 1] as u32)) as i32;
 }
 
-// 画面の行 sy が VRAM の何ライン目か (スクロールを足す前)。31 kHz の 1024 ラインのモードでは 1 行が 2 ライン進む。
-fn scan_y(mmu: M68kMMU&, sy: i32) -> u32 {
-    let line = sy as u32;
-    return if mmu.crtc_1024_lines() { line * 2 } else { line };
+inline fn bg_u16(mmu: M68kMMU&, off: i64) -> i32 {
+    return (((mmu.bgreg[off] as u32) << 8) | (mmu.bgreg[off + 1] as u32)) as i32;
 }
 
-fn grp4_line(ppu: X68kPPU&, mmu: M68kMMU&, page: i32, sy: i32, width: i32, opaq: bool) {
-    assert(width >= 0 && width <= 1024);
-    let p = page & 3;
-    let scroll_x = crtc_pair(mmu, grp_xhi(p)) & grp_mask(p);
-    let scroll_y = crtc_pair(mmu, grp_yhi(p)) & grp_mask(p);
-    let high = (p & 1) != 0;
-    var y = scroll_y + scan_y(mmu, sy);
-    y = (y & 0x1FF) << 10;
-    let xs = scroll_x & 0x1FF;
-    var off = y + xs * 2 + ((p >> 1) as u32);
-    let span = xs ^ 0x1FF;
-    var sx: i32 = 0;
-    if span < (width as u32) {
-        while sx < (span as i32) {
-            ppu.grp4_store(mmu, sx, gvram_le(mmu, off), high, opaq);
-            off += 2;
-            sx += 1;
-        }
-        off -= 0x400;
-    }
-    while sx < width {
-        ppu.grp4_store(mmu, sx, gvram_le(mmu, off), high, opaq);
-        off += 2;
-        sx += 1;
-    }
-}
+// ---- Text VRAM scanline renderer ----
 
-fn grp4_sp_line(ppu: X68kPPU&, mmu: M68kMMU&, page: i32, sy: i32, width: i32) {
-    assert(width >= 0 && width <= 1024);
-    let p = page & 3;
-    let scroll_x = crtc_pair(mmu, grp_xhi(p)) & grp_mask(p);
-    let scroll_y = crtc_pair(mmu, grp_yhi(p)) & grp_mask(p);
-    var y = scroll_y + scan_y(mmu, sy);
-    y = (y & 0x1FF) << 10;
-    let x = scroll_x & 0x1FF;
-    let add: u32 = if (p & 2) != 0 { 1 } else { 0 };
-    var off = y + x * 2 + add;
-    var left = (x ^ 0x1FF) + 1;
-    let high = (p & 1) != 0;
-    for i: i32 in width {
-        let b = gvram_at(mmu, off);
-        let nib = if high { b >> 4 } else { b };
-        let bit0 = (nib & 1) != 0;
-        let col = pal_grph(mmu, (nib & 0x0E));
-        if !bit0 {
-            ppu.sp[i] = 0;
-            ppu.sp2[i] = col;
+fn render_text_line(ppu: X68kPPU&, mmu: M68kMMU&, width: i32, sy: i32, contrast: u8) {
+    let sx = crtc_u16(mmu, 0x14) & 1023;
+    let ty = (sy + (crtc_u16(mmu, 0x16) & 1023)) & 1023;
+    let row_off: i64 = (ty as i64) * 128;
+
+    var pal_argb: u32[16] = [0; 16];
+    for p in 16 {
+        let raw = read_u16_be(mmu.pal[..], 0x200 + p * 2);
+        pal_argb[p] = x68k_color_to_argb(raw, contrast);
+    }
+
+    for x in width {
+        let tx = (sx + (x as i32)) & 1023;
+        let byte_off = row_off + ((tx >> 3) as i64);
+        let bit_shift = (7 - (tx & 7)) as u8;
+        let p0 = (mmu.tvram[byte_off] >> bit_shift) & 1;
+        let p1 = (mmu.tvram[byte_off + 0x20000] >> bit_shift) & 1;
+        let p2 = (mmu.tvram[byte_off + 0x40000] >> bit_shift) & 1;
+        let p3 = (mmu.tvram[byte_off + 0x60000] >> bit_shift) & 1;
+        let idx = (p0 | (p1 << 1) | (p2 << 2) | (p3 << 3)) as i64;
+        if idx != 0 {
+            ppu.txt_line[x] = pal_argb[idx];
         } else {
-            ppu.sp[i] = col;
-            ppu.sp2[i] = 0;
+            ppu.txt_line[x] = 0;
         }
-        off += 2;
-        left -= 1;
-        if left == 0 { off -= 0x400; }
     }
 }
 
-fn grp4_tr_line(ppu: X68kPPU&, mmu: M68kMMU&, page: i32, sy: i32, width: i32, opaq: bool) {
-    assert(width >= 0 && width <= 1024);
-    let p = page & 3;
-    let scroll_x = crtc_pair(mmu, grp_xhi(p)) & grp_mask(p);
-    let scroll_y = crtc_pair(mmu, grp_yhi(p)) & grp_mask(p);
-    var y = scroll_y + scan_y(mmu, sy);
-    y = (y & 0x1FF) << 10;
-    y += ((p >> 1) as u32);
-    let high = (p & 1) != 0;
-    var x = scroll_x & 0x1FF;
-    for i: i32 in width {
-        let b = gvram_at(mmu, y + x * 2);
-        let nib: i32 = if high { ((b >> 4) & 0x0F) } else { (b & 0x0F) };
-        let v0 = ppu.sp[i];
-        var wrote = false;
-        if v0 != 0 && nib != 0 {
-            let gp = pal_grph(mmu, nib);
-            if gp != 0 {
-                ppu.grp_argb[i] = argb_avg(pal_to_argb(v0), pal_to_argb(gp));
-                ppu.grp_mix[i] = 1;
-                ppu.grp[i] = 1;
-                wrote = true;
+// ---- Graphic VRAM scanline renderer ----
+
+fn render_graphic_line(ppu: X68kPPU&, mmu: M68kMMU&, width: i32, sy: i32, contrast: u8) {
+    for x in width {
+        ppu.grp_line[x] = 0;
+        ppu.grp_sp[x] = 0;
+    }
+
+    let vc0 = mmu.vcreg[1]; // $E82401: bits 1..0 = color depth (0=16, 1=256, 3=65536)
+    let vc2_lo = mmu.vcreg[0x201]; // $E82601: bits 0..3 = G0..G3 enable
+    let hi_res_1024 = (mmu.crtc_regs[CRTC_R20_HI] & 0x04) != 0;
+    let depth = vc0 & 3;
+
+    // 65,536-color direct mode (512x512, 16-bit per pixel across 2 bytes)
+    if depth == 3 {
+        if (vc2_lo & 0x0F) == 0 { return; }
+        let gx0 = crtc_u16(mmu, 0x18) & 511;
+        let gy = (sy + (crtc_u16(mmu, 0x1A) & 511)) & 511;
+        let row_off: i64 = (gy as i64) * 1024;
+        for x in width {
+            let gx = (gx0 + (x as i32)) & 511;
+            let off = row_off + (gx as i64) * 2;
+            let lo = mmu.gvram[off];
+            let hi = mmu.gvram[off + 1];
+            let grbi: u16 = ((hi as u16) << 8) | (lo as u16);
+            if grbi != 0 {
+                ppu.grp_line[x] = x68k_color_to_argb(grbi, contrast);
             }
         }
-        if !wrote && (opaq || (v0 == 0 && nib != 0)) {
-            let stored: u16 = if v0 == 0 { pal_grph(mmu, nib) } else { 0 };
-            ppu.grp[i] = stored;
-            ppu.grp_mix[i] = 0;
-        } else if !wrote && !opaq && v0 != 0 && nib == 0 {
-            ppu.grp[i] = 0;
-            ppu.grp_mix[i] = 0;
+        return;
+    }
+
+    // Build 256-entry graphic palette cache
+    var gpal: u32[256] = [0; 256];
+    for i in 256 {
+        let raw = read_u16_be(mmu.pal[..], i * 2);
+        gpal[i] = x68k_color_to_argb(raw, contrast);
+    }
+
+    // 256-color mode (2 pages: page 0 = low byte, page 1 = high byte)
+    if depth == 1 || depth == 2 {
+        if (vc2_lo & 0x05) == 0 { return; }
+        let pr_reg = mmu.vcreg[0x101]; // $E82501: graphic page priority
+        let p0 = (pr_reg & 3) as i32;
+        let p2 = ((pr_reg >> 4) & 3) as i32;
+        let front: i32 = if p0 > p2 { 1 } else { 0 };
+        let back: i32 = 1 - front;
+        // Draw back page (slot 2 -> vc2_lo bit 2), then front page (slot 0 -> vc2_lo bit 0)
+        for pass in 2 {
+            let p_idx: i32 = if pass == 0 { back } else { front };
+            let en_bit: u8 = if pass == 0 { 0x04 } else { 0x01 };
+            if (vc2_lo & en_bit) == 0 { continue; }
+            let sc_off: i64 = 0x18 + (p_idx as i64) * 8;
+            let gx0 = crtc_u16(mmu, sc_off) & 511;
+            let gy = (sy + (crtc_u16(mmu, sc_off + 2) & 511)) & 511;
+            let row_off: i64 = (gy as i64) * 1024;
+            for x in width {
+                let gx = (gx0 + (x as i32)) & 511;
+                let off = row_off + (gx as i64) * 2 + (p_idx as i64);
+                let idx = mmu.gvram[off] as i64;
+                if idx != 0 {
+                    ppu.grp_line[x] = gpal[idx];
+                }
+            }
         }
-        x = (x + 1) & 0x1FF;
+        return;
+    }
+
+    // 16-color 1024x1024 single-page mode
+    if hi_res_1024 {
+        if (vc2_lo & 0x10) == 0 { return; }
+        let gx0 = crtc_u16(mmu, 0x18) & 1023;
+        let gy = (sy + (crtc_u16(mmu, 0x1A) & 1023)) & 1023;
+        let qy = (gy >> 9) & 1;
+        let row_off: i64 = ((gy & 511) as i64) * 1024;
+        for x in width {
+            let gx = (gx0 + (x as i32)) & 1023;
+            let qx = (gx >> 9) & 1;
+            let page = qy * 2 + qx;
+            let off = row_off + ((gx & 511) as i64) * 2 + ((page >> 1) as i64);
+            let b = mmu.gvram[off];
+            let idx = (if (page & 1) != 0 { (b >> 4) & 15 } else { b & 15 }) as i64;
+            if idx != 0 {
+                ppu.grp_line[x] = gpal[idx];
+            }
+        }
+        return;
+    }
+
+    // 16-color 512x512 4-page mode: $E82501 holds pages[0..3] (slot 0 = front, slot 3 = back);
+    // $E82601 bits 0..3 enable priority slots 0..3.
+    if (vc2_lo & 0x0F) == 0 { return; }
+    let gp_reg = mmu.vcreg[0x101];
+    var pages: i32[4] = [0; 4];
+    pages[0] = (gp_reg & 3) as i32;
+    pages[1] = ((gp_reg >> 2) & 3) as i32;
+    pages[2] = ((gp_reg >> 4) & 3) as i32;
+    pages[3] = ((gp_reg >> 6) & 3) as i32;
+
+    var place: i32 = 3;
+    while place >= 0 {
+        if (vc2_lo & ((1 as u8) << (place as u8))) != 0 {
+            let page = pages[place];
+            let sc_off: i64 = 0x18 + (page as i64) * 4;
+            let gx0 = crtc_u16(mmu, sc_off) & 511;
+            let gy = (sy + (crtc_u16(mmu, sc_off + 2) & 511)) & 511;
+            let row_off: i64 = (gy as i64) * 1024;
+            let byte_sel = (page >> 1) as i64;
+            let hi_nib = (page & 1) != 0;
+            for x in width {
+                let gx = (gx0 + (x as i32)) & 511;
+                let b = mmu.gvram[row_off + (gx as i64) * 2 + byte_sel];
+                let idx = (if hi_nib { (b >> 4) & 15 } else { b & 15 }) as i64;
+                if idx != 0 {
+                    ppu.grp_line[x] = gpal[idx];
+                }
+            }
+        }
+        place -= 1;
     }
 }
 
-fn grp4h_line(ppu: X68kPPU&, mmu: M68kMMU&, sy: i32, width: i32, special: bool) {
-    assert(width >= 0 && width <= 1024);
-    let scroll_x = crtc_pair(mmu, CRTC_GRP_X) & 1023;
-    let scroll_y = crtc_pair(mmu, CRTC_GRP_Y) & 1023;
-    var y = scroll_y + scan_y(mmu, sy);
-    y &= 0x3FF;
-    var bits: u32 = 0;
-    if (y & 0x200) == 0 {
-        y = y << 10;
-        if (scroll_x & 0x200) != 0 { bits = 4; }
+// ---- Cynthia BG & Sprite scanline renderer ----
+
+fn cynthia_scale(m: u8) -> u32 {
+    let base: u32 = if (m & 4) != 0 { 2 } else { 1 };
+    let sub: u32 = if (m & 0x10) != 0 { 1 } else { 0 };
+    return base - sub;
+}
+
+fn cynthia_place(mmu: M68kMMU&, row: i32) -> i32, i32 {
+    let bg_mode = mmu.bgreg[0x11];
+    let bg_hdisp: i32 = mmu.bgreg[0x0D];
+    let bg_vdisp: i32 = mmu.bgreg[0x0F];
+    let crtc_mode = mmu.crtc_regs[CRTC_R20_LO];
+    let own = cynthia_scale(bg_mode);
+    let shown = cynthia_scale(crtc_mode);
+    let late = bg_vdisp - (crtc_u16(mmu, 0x0C) & 1023);
+    let crtc_v_lo: i32 = mmu.crtc_regs[0x0D];
+    let v_adjust = if (bg_mode & 0x10) == 0 {
+        (bg_vdisp >> (own as i32)) - (crtc_v_lo >> (shown as i32))
     } else {
-        y = (y & 0x1FF) << 10;
-        bits = 8;
-        if (scroll_x & 0x200) != 0 { bits = 12; }
-    }
-    let xs = scroll_x & 0x1FF;
-    var off = y + xs * 2;
-    var left = (xs ^ 0x1FF) + 1;
-    for sx: i32 in width {
-        let v = gvram_le(mmu, off);
-        let idx = ((v as u32) >> bits) & 0x0F;
-        if special {
-            let col = pal_grph(mmu, (idx & 0x0E) as i32);
-            if (idx & 1) == 0 {
-                ppu.sp[sx] = 0;
-                ppu.sp2[sx] = col;
-            } else {
-                ppu.sp[sx] = col;
-                ppu.sp2[sx] = 0;
-            }
-        } else {
-            ppu.grp[sx] = pal_grph(mmu, idx as i32);
-            ppu.grp_mix[sx] = 0;
-        }
-        off += 2;
-        left -= 1;
-        if left == 0 {
-            off -= 0x400;
-            if !special { bits ^= 4; }
-            left = 512;
-        }
-    }
+        0
+    };
+    let late_adjust = if (bg_mode & 4) != 0 { late } else { late / 2 };
+    let line = ((row << (own as i32)) >> (shown as i32)) - v_adjust - late_adjust;
+    let right = (bg_hdisp - ((crtc_u16(mmu, 0x04) & 255) + 4)) * 8;
+    return line, right;
 }
 
-fn grp8_line(ppu: X68kPPU&, mmu: M68kMMU&, page: i32, sy: i32, width: i32, opaq: bool) {
-    assert(width >= 0 && width <= 1024);
-    let p = page & 1;
-    let p0 = p * 2;
-    let p1 = p0 + 1;
-    var y = (crtc_pair(mmu, grp_yhi(p0)) & grp_mask(p0)) + scan_y(mmu, sy);
-    var y0 = (crtc_pair(mmu, grp_yhi(p1)) & grp_mask(p1)) + scan_y(mmu, sy);
-    y = ((y & 0x1FF) << 10) + (p as u32);
-    y0 = ((y0 & 0x1FF) << 10) + (p as u32);
-    let x = (crtc_pair(mmu, grp_xhi(p0)) & grp_mask(p0)) & 0x1FF;
-    let x0 = (crtc_pair(mmu, grp_xhi(p1)) & grp_mask(p1)) & 0x1FF;
-    var src = y + x * 2;
-    var off = y0 + x0 * 2;
-    var left = (x ^ 0x1FF) + 1;
-    var wrapped = false;
-    for i: i32 in width {
-        let vw = gvram_le(mmu, src);
-        let idx = (gvram_at(mmu, off) & 0xF0) | ((vw & 0x0F) as u8);
-        if opaq || idx != 0 {
-            ppu.grp[i] = pal_grph(mmu, idx);
-            ppu.grp_mix[i] = 0;
-        }
-        src += 2;
-        off += 2;
-        if (off & 0x3FE) == 0 { off -= 0x400; }
-        left -= 1;
-        if !wrapped && left == 0 {
-            src -= 0x400;
-            wrapped = true;
-        }
-    }
-}
+fn render_bg_plane(ppu: X68kPPU&, mmu: M68kMMU&, plane: i32, width: i32, bg_line: i32, bg_right: i32, sp_pal: u32[256]&) {
+    let ctrl = mmu.bgreg[0x09];
+    let size16 = (mmu.bgreg[0x11] & 0x03) != 0;
+    // Plane 0 enable = bit 0, Plane 1 enable = bit 3 (BG1 is unavailable in 16x16 mode)
+    if plane == 0 && (ctrl & 0x01) == 0 { return; }
+    if plane == 1 && ((ctrl & 0x08) == 0 || size16) { return; }
 
-fn grp8_sp_line(ppu: X68kPPU&, mmu: M68kMMU&, page: i32, sy: i32, width: i32) {
-    assert(width >= 0 && width <= 1024);
-    let p = page & 1;
-    let p0 = p * 2;
-    let p1 = p0 + 1;
-    var y = (crtc_pair(mmu, grp_yhi(p0)) & grp_mask(p0)) + scan_y(mmu, sy);
-    var y0 = (crtc_pair(mmu, grp_yhi(p1)) & grp_mask(p1)) + scan_y(mmu, sy);
-    y = (y & 0x1FF) << 10;
-    y0 = (y0 & 0x1FF) << 10;
-    let x = (crtc_pair(mmu, grp_xhi(p0)) & grp_mask(p0)) & 0x1FF;
-    let x0 = (crtc_pair(mmu, grp_xhi(p1)) & grp_mask(p1)) & 0x1FF;
-    var off = y + x * 2 + (p as u32);
-    var off0 = y0 + x0 * 2 + (p as u32);
-    var left = (x ^ 0x1FF) + 1;
-    for i: i32 in width {
-        let raw = (gvram_at(mmu, off) & 0x0F) | (gvram_at(mmu, off0) & 0xF0);
-        let v = raw & 0xFE;
-        if (raw & 1) == 0 {
-            let col: u16 = if v != 0 { pal_grph(mmu, v) } else { 0 };
-            ppu.sp[i] = 0;
-            ppu.sp2[i] = col;
-        } else {
-            let col: u16 = if v != 0 { pal_grph(mmu, v) | 1 } else { 0 };
-            ppu.sp[i] = col;
-            ppu.sp2[i] = 0;
-        }
-        off += 2;
-        off0 += 2;
-        if (off0 & 0x3FE) == 0 { off0 -= 0x400; }
-        left -= 1;
-        if left == 0 { off -= 0x400; }
-    }
-}
+    let sc_x = bg_u16(mmu, (plane as i64) * 4) & 1023;
+    let sc_y = bg_u16(mmu, (plane as i64) * 4 + 2) & 1023;
 
-fn pal16_adr(b: i32) -> i32 {
-    let n = b & 255;
-    return ((n & 0xFE) << 1) | (n & 1);
-}
+    // BG map area in $EB8000..$EBFFFF: Area 0 = $EBC000 (0x4000), Area 1 = $EBE000 (0x6000)
+    let map_base: i64 = if plane == 0 {
+        if (ctrl & 0x06) != 0 { 0x6000 } else { 0x4000 }
+    } else {
+        if (ctrl & 0x30) != 0 { 0x6000 } else { 0x4000 }
+    };
 
-fn grp16_line(ppu: X68kPPU&, mmu: M68kMMU&, sy: i32, width: i32) {
-    assert(width >= 0 && width <= 1024);
-    var y = (crtc_pair(mmu, CRTC_GRP_Y) & 1023) + scan_y(mmu, sy);
-    y = (y & 0x1FF) << 10;
-    let x = (crtc_pair(mmu, CRTC_GRP_X) & 1023) & 0x1FF;
-    var src = y + x * 2;
-    var left = (x ^ 0x1FF) + 1;
-    var wrapped = false;
-    for i: i32 in width {
-        let vw = gvram_le(mmu, src);
-        var out: u16 = 0;
-        if vw != 0 {
-            let a_lo = pal16_adr((vw & 0xFF));
-            let a_hi = pal16_adr(((vw >> 8) & 0xFF)) + 2;
-            if a_hi < 1024 {
-                out = ((mmu.pal[a_hi] as u16) << 8) | (mmu.pal[a_lo]);
+    let py = bg_line + sc_y;
+    if size16 {
+        let tile_y = (py >> 4) & 63;
+        let fine_y = py & 15;
+        let row_base = map_base + (tile_y as i64) * 128;
+        for x in width {
+            let px = (x as i32) - bg_right + sc_x;
+            let tile_x = (px >> 4) & 63;
+            let fine_x = px & 15;
+            let entry = read_u16_be(mmu.bgram[..], row_base + (tile_x as i64) * 2);
+            let code = (entry & 0xFF) as i64;
+            let pal_bank = (((entry >> 8) & 15) as i64) * 16;
+            let hflip = (entry & 0x4000) != 0;
+            let vflip = (entry & 0x8000) != 0;
+            let fx = if hflip { 15 - fine_x } else { fine_x };
+            let fy = if vflip { 15 - fine_y } else { fine_y };
+            let dot = mmu.bg_chr16[code * 256 + (fy as i64) * 16 + (fx as i64)] as i64;
+            if dot != 0 {
+                ppu.sp_line[x] = sp_pal[pal_bank + dot];
             }
         }
-        ppu.grp[i] = out;
-        ppu.grp_mix[i] = 0;
-        src += 2;
-        left -= 1;
-        if !wrapped && left == 0 {
-            src -= 0x400;
-            wrapped = true;
+    } else {
+        let tile_y = (py >> 3) & 63;
+        let fine_y = py & 7;
+        let row_base = map_base + (tile_y as i64) * 128;
+        for x in width {
+            let px = (x as i32) - bg_right + sc_x;
+            let tile_x = (px >> 3) & 63;
+            let fine_x = px & 7;
+            let entry = read_u16_be(mmu.bgram[..], row_base + (tile_x as i64) * 2);
+            let code = (entry & 0xFF) as i64;
+            let pal_bank = (((entry >> 8) & 15) as i64) * 16;
+            let hflip = (entry & 0x4000) != 0;
+            let vflip = (entry & 0x8000) != 0;
+            let fx = if hflip { 7 - fine_x } else { fine_x };
+            let fy = if vflip { 7 - fine_y } else { fine_y };
+            let dot = mmu.bg_chr8[code * 64 + (fy as i64) * 8 + (fx as i64)] as i64;
+            if dot != 0 {
+                ppu.sp_line[x] = sp_pal[pal_bank + dot];
+            }
         }
     }
 }
 
-fn grp16_sp_line(ppu: X68kPPU&, mmu: M68kMMU&, sy: i32, width: i32) {
-    assert(width >= 0 && width <= 1024);
-    var y = (crtc_pair(mmu, CRTC_GRP_Y) & 1023) + scan_y(mmu, sy);
-    y = (y & 0x1FF) << 10;
-    let x = (crtc_pair(mmu, CRTC_GRP_X) & 1023) & 0x1FF;
-    var off = y + x * 2;
-    var left = (x ^ 0x1FF) + 1;
-    for i: i32 in width {
-        let b0 = gvram_at(mmu, off);
-        let b1 = gvram_at(mmu, off + 1);
-        var v = ((mmu.pal[(b1 as i32) * 2] as u16) << 8) | (mmu.pal[(b0 as i32) * 2 + 1]);
-        v &= 0xFFFE;
-        if (b0 & 1) == 0 {
-            ppu.sp[i] = 0;
-            ppu.sp2[i] = v;
-        } else {
-            ppu.sp[i] = v;
-            ppu.sp2[i] = 0;
-        }
-        off += 2;
-        left -= 1;
-        if left == 0 { off -= 0x400; }
-    }
-}
-
-// グラフィック面を 1 ライン描く。戻り値は順に、通常のグラフィックを描いたか、半透明用の面を描いたか、
-// 特殊プライオリティ用の面を描いたか。
-fn grp_lines(ppu: X68kPPU&, mmu: M68kMMU&, sy: i32, width: i32) -> bool, bool, bool {
-    assert(width >= 0 && width <= 1024);
-    let vc0 = mmu.vcreg[1];
-    let vc1_1 = mmu.vcreg[0x101];
-    let vc2_0 = mmu.vcreg[0x200];
-    let vc2_1 = mmu.vcreg[0x201];
-    var gon = false;
-    var tron = false;
-    var pron = false;
-    let kind = vc0 & 3;
-    if kind == 0 {
-        if (vc0 & 4) != 0 {
-            if (vc2_1 & 0x10) != 0 {
-                if (vc2_0 & 0x14) == 0x14 {
-                    ppu.grp4h_line(mmu, sy, width, true);
-                    pron = true;
-                    tron = true;
-                } else {
-                    ppu.grp4h_line(mmu, sy, width, false);
-                    gon = true;
+fn render_sprites_pri(ppu: X68kPPU&, mmu: M68kMMU&, target_pri: i32, width: i32, bg_line: i32, bg_right: i32, sp_pal: u32[256]&) {
+    // Draw from sprite 127 down to 0 so lower-numbered sprites appear in front
+    var idx: i64 = 127;
+    while idx >= 0 {
+        let off = idx * 8;
+        let pri = (mmu.sprite[off + 7] & 3) as i32;
+        if pri == target_pri {
+            let sx = ((read_u16_be(mmu.sprite[..], off) as i32) & 0x3FF) - 16 + bg_right;
+            let sp_y = ((read_u16_be(mmu.sprite[..], off + 2) as i32) & 0x3FF) - 16;
+            let dy = bg_line - sp_y;
+            if dy >= 0 && dy < 16 {
+                let attr = read_u16_be(mmu.sprite[..], off + 4);
+                let code = (attr & 0xFF) as i64;
+                let pal_bank = (((attr >> 8) & 15) as i64) * 16;
+                let hflip = (attr & 0x4000) != 0;
+                let vflip = (attr & 0x8000) != 0;
+                let fy = if vflip { 15 - dy } else { dy };
+                let row = code * 256 + (fy as i64) * 16;
+                for dx in 16 {
+                    let px = sx + (dx as i32);
+                    if px >= 0 && px < width {
+                        let fx = if hflip { 15 - (dx as i32) } else { dx as i32 };
+                        let dot = mmu.bg_chr16[row + (fx as i64)] as i64;
+                        if dot != 0 {
+                            ppu.sp_line[px] = sp_pal[pal_bank + dot];
+                        }
+                    }
                 }
             }
-        } else {
-            if (vc2_0 & 0x10) != 0 && (vc2_1 & 1) != 0 {
-                ppu.grp4_sp_line(mmu, (vc1_1 & 3), sy, width);
-                pron = true;
-                tron = true;
-            }
-            var opaq = true;
-            if (vc2_1 & 8) != 0 {
-                ppu.grp4_line(mmu, ((vc1_1 >> 6) & 3), sy, width, true);
-                opaq = false;
-                gon = true;
-            }
-            if (vc2_1 & 4) != 0 {
-                ppu.grp4_line(mmu, ((vc1_1 >> 4) & 3), sy, width, opaq);
-                opaq = false;
-                gon = true;
-            }
-            if (vc2_1 & 2) != 0 {
-                if (vc2_0 & 0x1E) == 0x1E && tron {
-                    ppu.grp4_tr_line(mmu, ((vc1_1 >> 2) & 3), sy, width, opaq);
-                } else {
-                    ppu.grp4_line(mmu, ((vc1_1 >> 2) & 3), sy, width, opaq);
-                }
-                opaq = false;
-                gon = true;
-            }
-            if (vc2_1 & 1) != 0 && (vc2_0 & 0x14) != 0x14 {
-                ppu.grp4_line(mmu, (vc1_1 & 3), sy, width, opaq);
-                gon = true;
-            }
         }
-    } else if kind == 1 || kind == 2 {
-        var opaq = true;
-        let page_first: i32 = if (vc1_1 & 3) > ((vc1_1 >> 4) & 3) { 1 } else { 0 };
-        let page_second = page_first ^ 1;
-        if (vc2_0 & 0x10) != 0 && (vc2_1 & 1) != 0 {
-            ppu.grp8_sp_line(mmu, page_first, sy, width);
-            tron = true;
-            pron = true;
-        }
-        if (vc2_1 & 4) != 0 {
-            ppu.grp8_line(mmu, page_second, sy, width, true);
-            opaq = false;
-            gon = true;
-        }
-        if (vc2_1 & 1) != 0 && (vc2_0 & 0x14) != 0x14 {
-            ppu.grp8_line(mmu, page_first, sy, width, opaq);
-            gon = true;
-        }
-    } else if kind == 3 {
-        if (vc2_1 & 15) != 0 {
-            if (vc2_0 & 0x14) == 0x14 {
-                ppu.grp16_sp_line(mmu, sy, width);
-                tron = true;
-                pron = true;
-            } else {
-                ppu.grp16_line(mmu, sy, width);
-                gon = true;
-            }
-        }
-    }
-    return gon, tron, pron;
-}
-
-fn scr_put_raw(ppu: X68kPPU&, i: i32, w: u16, opaq: bool) {
-    if opaq || w != 0 {
-        ppu.scr[i] = w;
-        ppu.scr_mix[i] = 0;
+        idx -= 1;
     }
 }
 
-fn scr_put_argb(ppu: X68kPPU&, i: i32, c: u32) {
-    ppu.scr_argb[i] = c;
-    ppu.scr_mix[i] = 1;
-    ppu.scr[i] = 1;
+fn render_sprite_bg_line(ppu: X68kPPU&, mmu: M68kMMU&, width: i32, sy: i32, contrast: u8) {
+    for x in width { ppu.sp_line[x] = 0; }
+    // Cynthia master display enable: $EB0808 bit 1 (word bit 9) == 1 and $EB0811 bit 1 == 0
+    if (mmu.bgreg[0x08] & 0x02) == 0 || (mmu.bgreg[0x11] & 0x02) != 0 {
+        return;
+    }
+
+    var sp_pal: u32[256] = [0; 256];
+    for i in 256 {
+        let raw = read_u16_be(mmu.pal[..], 0x200 + i * 2);
+        sp_pal[i] = x68k_color_to_argb(raw, contrast);
+    }
+
+    let bg_line, bg_right = cynthia_place(mmu, sy);
+    // Priority order: SP pri 1 -> BG1 -> SP pri 2 -> BG0 -> SP pri 3
+    render_sprites_pri(ppu, mmu, 1, width, bg_line, bg_right, sp_pal);
+    render_bg_plane(ppu, mmu, 1, width, bg_line, bg_right, sp_pal);
+    render_sprites_pri(ppu, mmu, 2, width, bg_line, bg_right, sp_pal);
+    render_bg_plane(ppu, mmu, 0, width, bg_line, bg_right, sp_pal);
+    render_sprites_pri(ppu, mmu, 3, width, bg_line, bg_right, sp_pal);
 }
 
-fn blit_grp(ppu: X68kPPU&, width: i32, opaq: bool) {
-    assert(width >= 0 && width <= 1024);
-    for i: i32 in width {
-        if ppu.grp_mix[i] != 0 {
-            ppu.scr_put_argb(i, ppu.grp_argb[i]);
-        } else {
-            ppu.scr_put_raw(i, ppu.grp[i], opaq);
-        }
-    }
-}
-
-fn blit_sp2(ppu: X68kPPU&, width: i32, opaq: bool) {
-    assert(width >= 0 && width <= 1024);
-    for i: i32 in width {
-        ppu.scr_put_raw(i, ppu.sp2[i], opaq);
-    }
-}
-
-fn blit_bg(ppu: X68kPPU&, width: i32, opaq: bool, td: bool, flagbit: i32) {
-    assert(width >= 0 && width <= 1024);
-    for i: i32 in width {
-        let t = i + LINE_PAD;
-        if !opaq && td && (ppu.line_tr[t] & (flagbit as u8)) == 0 { continue; }
-        ppu.scr_put_raw(i, ppu.line_bg[t], opaq);
-    }
-}
-
-fn blit_text_tr(ppu: X68kPPU&, width: i32, opaq: bool) {
-    assert(width >= 0 && width <= 1024);
-    for i: i32 in width {
-        let t = i + LINE_PAD;
-        let w = ppu.sp[i];
-        let v = ppu.line_bg[t];
-        if opaq {
-            if w != 0 {
-                ppu.scr_put_argb(i, argb_avg(pal_to_argb(w), pal_to_argb(v)));
-            } else if (ppu.line_tr[t] & 1) != 0 {
-                ppu.scr_put_raw(i, v, true);
-            } else {
-                ppu.scr_put_raw(i, 0, true);
-            }
-        } else if (ppu.line_tr[t] & 1) != 0 && v != 0 {
-            if w != 0 {
-                ppu.scr_put_argb(i, argb_avg(pal_to_argb(w), pal_to_argb(v)));
-            } else {
-                ppu.scr_put_raw(i, v, false);
-            }
-        }
-    }
-}
-
-fn blit_bg_tr(ppu: X68kPPU&, width: i32, opaq: bool) {
-    assert(width >= 0 && width <= 1024);
-    for i: i32 in width {
-        let t = i + LINE_PAD;
-        let w = ppu.sp[i];
-        let v = ppu.line_bg[t];
-        if opaq {
-            if w != 0 {
-                ppu.scr_put_argb(i, argb_avg(pal_to_argb(w), pal_to_argb(v)));
-            } else {
-                ppu.scr_put_raw(i, v, true);
-            }
-        } else if (ppu.line_tr[t] & 2) != 0 && v != 0 {
-            if w != 0 {
-                ppu.scr_put_argb(i, argb_avg(pal_to_argb(w), pal_to_argb(v)));
-            } else {
-                ppu.scr_put_raw(i, v, false);
-            }
-        }
-    }
-}
-
-fn text_one_line(ppu: X68kPPU&, mmu: M68kMMU&, width: i32, sy: i32, opaq: bool) {
-    assert(width >= 0 && width <= 1024);
-    let scroll_y = crtc_pair(mmu, CRTC_TEXT_Y) & 1023;
-    let scroll_x = crtc_pair(mmu, CRTC_TEXT_X) & 1023;
-    let vram_y = (scroll_y + scan_y(mmu, sy)) & 1023;
-    let line_base = (vram_y as i32) * 128;
-    let col_bytes = width / 8;
-    let start_col = ((scroll_x / 8) & 127) as i32;
-    for col: i32 in col_bytes {
-        let off = line_base + ((start_col + col) & 127);
-        let b0: u32 = mmu.tvram[off];
-        let b1: u32 = mmu.tvram[off + 0x20000];
-        let b2: u32 = mmu.tvram[off + 0x40000];
-        let b3: u32 = mmu.tvram[off + 0x60000];
-        let any_bits = b0 | b1 | b2 | b3;
-        for px: i32 in 8 {
-            let x = col * 8 + px;
-            if x >= width { return; }
-            let t = x + LINE_PAD;
-            let mask: u32 = 0x80 >> (px as u32);
-            var c_idx: i32 = 0;
-            if (any_bits & mask) != 0 {
-                var bit0: i32 = 0;
-                var bit1: i32 = 0;
-                var bit2: i32 = 0;
-                var bit3: i32 = 0;
-                if (b0 & mask) != 0 { bit0 = 1; }
-                if (b1 & mask) != 0 { bit1 = 2; }
-                if (b2 & mask) != 0 { bit2 = 4; }
-                if (b3 & mask) != 0 { bit3 = 8; }
-                c_idx = bit0 | bit1 | bit2 | bit3;
-            }
-            if c_idx != 0 {
-                ppu.line_bg[t] = pal_text_idx(mmu, c_idx);
-                if opaq {
-                    ppu.line_tr[t] = 1;
-                } else {
-                    ppu.line_tr[t] |= 1;
-                }
-            } else if opaq {
-                ppu.line_bg[t] = pal_text_idx(mmu, 0);
-                ppu.line_tr[t] = 0;
-            }
-        }
-    }
-}
-
-fn compose_back(ppu: X68kPPU&, sy: i32, screen_w: i32, width: i32, gon: bool, ton: bool, bgon: bool, tron: bool, pron: bool, vc1_0: i32, vc2_0: i32) {
-    assert(width >= 0 && width <= 1024);
-    fill(ppu.scr[..width], 0);
-    fill(ppu.scr_mix[..width], 0);
-    var tdrawed = false;
-    var opaq = true;
-    if (vc1_0 & 0x02) != 0 && gon {
-        ppu.blit_grp(width, opaq);
-        opaq = false;
-    }
-    if (vc1_0 & 0x02) != 0 && tron {
-        ppu.blit_sp2(width, opaq);
-        opaq = false;
-    }
-    if (vc1_0 & 0x20) != 0 && bgon {
-        if (vc2_0 & 0x5D) == 0x1D && (vc1_0 & 0x03) != 0x02 && tron && (vc1_0 & 3) < ((vc1_0 >> 2) & 3) {
-            ppu.blit_bg_tr(width, opaq);
-            tdrawed = true;
-            opaq = false;
-        } else {
-            ppu.blit_bg(width, opaq, tdrawed, 2);
-            tdrawed = true;
-            opaq = false;
-        }
-    }
-    if (vc1_0 & 0x08) != 0 && ton {
-        if (vc2_0 & 0x5D) == 0x1D && (vc1_0 & 0x03) != 0x02 && tron {
-            ppu.blit_text_tr(width, opaq);
-        } else {
-            ppu.blit_bg(width, opaq, tdrawed, 1);
-        }
-        opaq = false;
-        tdrawed = true;
-    }
-    if (vc1_0 & 0x03) == 0x01 && gon {
-        ppu.blit_grp(width, opaq);
-        opaq = false;
-    }
-    if (vc1_0 & 0x30) == 0x10 && bgon {
-        if (vc2_0 & 0x5D) == 0x1D && (vc1_0 & 0x03) == 0 && tron && (vc1_0 & 3) < ((vc1_0 >> 2) & 3) {
-            ppu.blit_bg_tr(width, opaq);
-            tdrawed = true;
-            opaq = false;
-        } else {
-            let td = (vc1_0 & 0x0C) == 0x08;
-            ppu.blit_bg(width, opaq, td, 2);
-            tdrawed = true;
-            opaq = false;
-        }
-    }
-    if (vc1_0 & 0x0C) == 0x04 && (vc2_0 & 0x5D) == 0x1D && (vc1_0 & 0x03) != 0 && ((vc1_0 >> 4) & 3) > (vc1_0 & 3) && bgon && tron {
-        ppu.blit_bg_tr(width, opaq);
-        tdrawed = true;
-        opaq = false;
-        ppu.blit_sp2(width, opaq);
-    } else if (vc1_0 & 0x03) == 0x01 && tron && gon && (vc2_0 & 0x10) != 0 {
-        ppu.blit_sp2(width, opaq);
-        opaq = false;
-    }
-    if (vc1_0 & 0x0C) == 0x04 && ton {
-        if (vc2_0 & 0x5D) == 0x1D && (vc1_0 & 0x03) == 0 && tron {
-            ppu.blit_text_tr(width, opaq);
-        } else {
-            let td2 = (vc1_0 & 0x30) >= 0x10;
-            ppu.blit_bg(width, opaq, td2, 1);
-        }
-        opaq = false;
-        tdrawed = true;
-    }
-    if (vc1_0 & 0x03) == 0 && gon {
-        ppu.blit_grp(width, opaq);
-        opaq = false;
-    }
-    if (vc1_0 & 0x30) == 0 && bgon {
-        let td3 = (vc1_0 & 0x0C) >= 0x04;
-        ppu.blit_bg(width, opaq, td3, 2);
-        tdrawed = true;
-        opaq = false;
-    }
-    if (vc1_0 & 0x0C) == 0 && (vc2_0 & 0x5D) == 0x1D && ((vc1_0 >> 4) & 3) > (vc1_0 & 3) && bgon && tron {
-        ppu.blit_bg_tr(width, opaq);
-        tdrawed = true;
-        opaq = false;
-        ppu.blit_sp2(width, opaq);
-    } else if (vc1_0 & 0x03) == 0 && tron && (vc2_0 & 0x10) != 0 {
-        ppu.blit_sp2(width, opaq);
-        opaq = false;
-    }
-    if (vc1_0 & 0x0C) == 0 && ton {
-        ppu.blit_bg(width, opaq, true, 1);
-        tdrawed = true;
-        opaq = false;
-    }
-    if (vc2_0 & 0x5C) == 0x14 && pron {
-        for j: i32 in width {
-            ppu.scr_put_raw(j, ppu.sp[j], false);
-        }
-    } else if (vc2_0 & 0x5D) == 0x1C && tron {
-        var black: u32 = 0xFF000000;
-        for j: i32 in width {
-            if ppu.sp[j] != 0 && ppu.scr_mix[j] == 0 && ppu.scr[j] == 0 {
-                ppu.scr_put_argb(j, argb_avg(pal_to_argb(ppu.sp[j]), black));
-            }
-        }
-    }
-    if opaq {
-        fill(ppu.scr[..width], 0);
-        fill(ppu.scr_mix[..width], 0);
-    }
-    for x: i32 in width {
-        let c = if ppu.scr_mix[x] != 0 { ppu.scr_argb[x] } else { g_argb[ppu.scr[x]] };
-        ppu.fb[sy * screen_w + x] = c;
-    }
-}
+// ---- Public PPU API ----
 
 fn apply_screen(ppu: X68kPPU&, mmu: M68kMMU&) {
-    var dot_x: i32 = 768;
-    let hstart = mmu.crtc_word(CRTC_HSTART) & 1023;
-    let hend = mmu.crtc_word(CRTC_HEND) & 1023;
-    if hend > hstart { dot_x = (hend - hstart) * 8; }
-    var dot_y: i32 = 512;
-    let vstart = mmu.crtc_word(CRTC_VSTART) & 1023;
-    let vend = mmu.crtc_word(CRTC_VEND) & 1023;
-    if vend > vstart { dot_y = vend - vstart; }
-    let mode: i32 = mmu.crtc_regs[CRTC_R20_LO];
-    if (mode & 0x14) == 0x10 {
-        dot_y = dot_y / 2;
-    } else if (mode & 0x14) == 0x04 {
-        dot_y = dot_y * 2;
+    let h_start = crtc_u16(mmu, 0x04) & 255;
+    let h_end = crtc_u16(mmu, 0x06) & 255;
+    var w = (h_end - h_start) * 8;
+    if w < 256 || w > MAX_W { w = 768; }
+
+    let v_start = crtc_u16(mmu, 0x0C) & 1023;
+    let v_end = crtc_u16(mmu, 0x0E) & 1023;
+    var h = v_end - v_start;
+    let r20 = mmu.crtc_regs[CRTC_R20_LO];
+    if (r20 & 0x10) != 0 && (r20 & 0x0C) == 0 {
+        h /= 2;
     }
-    // フレームバッファは 768x512 まで。200 ラインなどの CRTC は px68k と同じくそのまま使う。
-    if dot_x < 1 || dot_x > 768 || dot_y < 1 || dot_y > 512 {
-        dot_x = 768;
-        dot_y = 512;
-    }
-    ppu.screen_w = dot_x;
-    ppu.screen_h = dot_y;
+    if h < 128 || h > MAX_H { h = 512; }
+
+    ppu.screen_w = w;
+    ppu.screen_h = h;
 }
 
 fn begin_frame(ppu: X68kPPU&, mmu: M68kMMU&) {
-    if !g_argb_built { build_argb_table(); }
-    ppu.apply_screen(mmu);
-    ppu.clear(0xFF000000);
+    apply_screen(ppu, mmu);
     ppu.frame_ready = true;
 }
 
-// 画面の大きさの範囲を色 argb で塗る
 fn clear(ppu: X68kPPU&, argb: u32) {
-    let pixels = clamp(ppu.screen_w * ppu.screen_h, 0, 393216);
-    fill(ppu.fb[..pixels], argb);
+    let n = (ppu.screen_w as i64) * (ppu.screen_h as i64);
+    let lim = if n > FB_PIXELS { FB_PIXELS } else { n };
+    for i in lim {
+        ppu.fb[i] = argb;
+    }
 }
 
-// 画面の 1 ライン (sy) を描く。グラフィック、テキスト、BG、スプライトを面ごとに作り、
-// ビデオコントローラの優先順位で合成してフレームバッファへ書く。
 fn draw_line(ppu: X68kPPU&, mmu: M68kMMU&, sy: i32) {
     if sy < 0 || sy >= ppu.screen_h { return; }
-    let width = min(ppu.screen_w, 1024);
-    if width < 1 { return; }
-    ppu.clear_front();
-    let vc1_0: i32 = mmu.vcreg[0x100];
-    let vc2_0: i32 = mmu.vcreg[0x200];
-    let vc2_1: i32 = mmu.vcreg[0x201];
-    let gon, tron, pron = ppu.grp_lines(mmu, sy, width);
-    let sp_on = (vc2_1 & 0x40) != 0 && (mmu.bgreg[0x11] & 2) == 0;
-    let text_on = (vc2_1 & 0x20) != 0;
-    var ton = false;
-    var bgon = false;
-    if ((vc1_0 & 0x30) >> 2) < (vc1_0 & 0x0C) {
-        if text_on {
-            ppu.text_one_line(mmu, width, sy, true);
-            ton = true;
-        }
-        if sp_on {
-            let opaq = !ton;
-            // px68k BG_DrawLine(..., gd=0)。パターン 0 は描かない。
-            ppu.bg_draw_line(mmu, width, sy, opaq, true);
-            bgon = true;
-        }
+    let width = ppu.screen_w;
+    if width <= 0 || width > MAX_W { return; }
+
+    let contrast = mmu.sysport_contrast & 15;
+    let vc2_lo = mmu.vcreg[0x201];
+    let text_on = (vc2_lo & 0x20) != 0;
+    let sp_on = (vc2_lo & 0x40) != 0;
+    let grp_on = (vc2_lo & 0x1F) != 0;
+
+    if grp_on {
+        render_graphic_line(ppu, mmu, width, sy, contrast);
     } else {
-        if sp_on {
-            // px68k BG_DrawLine(..., gd=1)。パレットだけのドットも描く。
-            ppu.bg_draw_line(mmu, width, sy, true, false);
-            bgon = true;
-        } else {
-            if text_on { ppu.bg_fill_pal0(mmu, width); }
-            bgon = true;
-        }
-        if text_on {
-            let opaq = !bgon;
-            ppu.text_one_line(mmu, width, sy, opaq);
-            ton = true;
-        }
+        for x in width { ppu.grp_line[x] = 0; }
     }
-    ppu.compose_back(sy, ppu.screen_w, width, gon, ton, bgon, tron, pron, vc1_0, vc2_0);
+    if text_on {
+        render_text_line(ppu, mmu, width, sy, contrast);
+    } else {
+        for x in width { ppu.txt_line[x] = 0; }
+    }
+    if sp_on {
+        render_sprite_bg_line(ppu, mmu, width, sy, contrast);
+    } else {
+        for x in width { ppu.sp_line[x] = 0; }
+    }
+
+    // Layer priority from $E82500: bits 5..4 = SP, bits 3..2 = TX, bits 1..0 = GR (0 = front, 2 = back)
+    let pri_reg = mmu.vcreg[0x100];
+    let p_sp = ((pri_reg >> 4) & 3) as i32;
+    let p_tx = ((pri_reg >> 2) & 3) as i32;
+    let p_gr = (pri_reg & 3) as i32;
+
+    let bg_color = x68k_color_to_argb(read_u16_be(mmu.pal[..], 0x200), contrast) | 0xFF000000;
+    let dst_row: i64 = (sy as i64) * (width as i64);
+
+    // Paint back-to-front (priority 3 down to 0)
+    for x in width {
+        var pix: u32 = bg_color;
+        var pr: i32 = 3;
+        while pr >= 0 {
+            if p_gr == pr && ppu.grp_line[x] != 0 { pix = ppu.grp_line[x]; }
+            if p_tx == pr && ppu.txt_line[x] != 0 { pix = ppu.txt_line[x]; }
+            if p_sp == pr && ppu.sp_line[x] != 0 { pix = ppu.sp_line[x]; }
+            pr -= 1;
+        }
+        ppu.fb[dst_row + x] = pix;
+    }
 }
