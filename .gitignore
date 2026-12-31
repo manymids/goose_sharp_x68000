@@ -36,3 +36,7 @@ state*.x68s
 /arcl_windows_x68k_goose
 /arcl_windows_x68k_goose_debug
 /test_core
+
+# ARCL named save slots (--arcl-state-dir, default arcl-state beside the executable)
+arcl-state/
+*.x68s
