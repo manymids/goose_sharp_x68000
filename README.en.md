@@ -198,7 +198,7 @@ The same writes, elapsed time and mixing were fed to arcl's C code (fmgen's YMF2
 
 ## X68030 (`--cpu 68030`)
 
-With `--cpu 68030` the emulator starts as an X68030. The CPU is the 68030 integer unit and PMMU, matched instruction by instruction against the Musashi build (MAME version, 68030 mode) that arcl_windows_x68k uses for the X68030 (the comparison tools are in [tools/m30/](tools/m30/README.md)).
+With `--cpu 68030` the emulator starts as an X68030. The CPU is the 68030 integer unit, a MC68EC030 without a PMMU as in the real machine, matched instruction by instruction against the Musashi build (MAME version, 68030 mode) that arcl_windows_x68k uses for the X68030 (the comparison tools are in [tools/m30/](tools/m30/README.md)).
 
 - **ROMs:** the IPL ROM is `iplrom30.dat` (`iplrom.dat` if it is missing). `$FC0000`-`$FDFFFF` holds `rom30.dat` (its first 8 KB is the internal SCSI ROM); when that ROM is missing from it, `scsiinrom.dat` is laid over the start. With neither, the IPL ROM is mirrored there. `$FA0000`-`$FAFFFF` mirrors the IPL ROM from `$FF0000`. As in arcl, the machine type `$DC` is written at `$FFFFFF` of the loaded IPL ROM and the main RAM size at `$FF09F8`. The SRAM file is `sram030.dat`.
 - **Clock:** 25 MHz when launched with `--cpu 68030` and no `--clock` (when the X68030 comes from `cpu` in the INI file, the INI clock is used). arcl defaults to 10 MHz, so pass `--clock 10` to compare the two under the same conditions.
@@ -206,7 +206,7 @@ With `--cpu 68030` the emulator starts as an X68030. The CPU is the 68030 intege
 - **Bus:** as in arcl, only addresses below `$C00000` past the main RAM size give a bus error. TVRAM stays closed until bits 4-7 of CRTC R21 are set: reads give 0 and writes are dropped, except during the IPL's text setup, where the access is an address error. `$E8E00B` reads `$DC`.
 - **Internal SCSI:** the SPC (MB89352) at `$E96020`-`$E9603F` is ported from arcl's `spc030.c`. The HDD image is a disk with 512-byte sectors at SCSI ID 0; selecting any other ID times out. It interrupts at level 1 with vector `$6C` and uses DMAC channel 1. There is no SASI at `$E96000`-`$E9601F`.
 - **FDC:** as in arcl, after a reset the drives answer ready even with no disk (bit 6 of OPM register `$1B` switches this).
-- **FPU:** none. As in arcl, FPU (cpid 1) instructions are skipped without effect.
+- **FPU and MMU:** neither (as XEiJ with `-copro0=0`). FPU (cpid 1) and other coprocessor instructions take the F-line exception, and the IPL writes "no FPU" at `$000CBD`. PMOVE to an MMU register changes nothing and reads 0, and addresses are not translated (`$000CBE` says no MMU). arcl skips FPU instructions and has a PMMU, so this differs from arcl.
 - **State:** the 68030 and PMMU state and the expansion RAM are part of saved states and of run-ahead. A state saved on a different machine (68000 / X68030) or with a different expansion RAM setting is refused.
 - **Debugger:** `arcl_registers` and the other tools show the registers in the 68000's form (SSP is whichever of ISP and MSP is in use). The disassembler is the 68000 one.
 

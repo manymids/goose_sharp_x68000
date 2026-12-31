@@ -1337,44 +1337,23 @@ fn x_pflush(c: Cpu30&, m: M68kMMU&, op: i32) {
     if g_m40 && !is_super(c) { privilege(c, m); }
 }
 
-// コプロセッサ命令 (FPU 以外の ID)。予約の ID 6, 7 だけ F ライン例外。
-fn cp_reserved(op: i32) -> bool { return ((op >> 9) & 7) >= 6; }
+// コプロセッサ命令 (FPU 以外の ID)。68040 は予約の ID 6, 7 だけ F ライン例外。X68030 の 68030
+// (MC68EC030、コプロセッサなし) は、内蔵 MMU の ID 0 のほかはどの ID も応答がなく F ライン例外 (XEiJ と同じ)。
+fn cp_reserved(op: i32) -> bool {
+    let id = (op >> 9) & 7;
+    return if g_m40 { id >= 6 } else { id != 0 };
+}
 fn x_cpbcc(c: Cpu30&, m: M68kMMU&, op: i32) { if cp_reserved(op) { line1111(c, m); } }
 fn x_cpdbcc(c: Cpu30&, m: M68kMMU&, op: i32) { if cp_reserved(op) { line1111(c, m); } }
 fn x_cpgen(c: Cpu30&, m: M68kMMU&, op: i32) { if cp_reserved(op) { line1111(c, m); } }
 fn x_cpscc(c: Cpu30&, m: M68kMMU&, op: i32) { if cp_reserved(op) { line1111(c, m); } }
 fn x_cptrapcc(c: Cpu30&, m: M68kMMU&, op: i32) { if cp_reserved(op) { line1111(c, m); } else { c.pc += 4; } }
 
-// FPU (ID 1) の命令。X68030 に FPU がないとき arcl は命令の長さだけ読み飛ばす (px68k_m68030_fline.c)。
-fn skip_ea(c: Cpu30&, m: M68kMMU&, spec: u32) {
-    let mode = (spec >> 3) & 7;
-    let reg = spec & 7;
-    if mode == 5 { fetch16(c, m); return; }
-    if mode == 6 {
-        let ext = fetch16(c, m);
-        if (ext & 0x100) == 0 { return; }
-        if (ext & 0x20) != 0 { if (ext & 0x10) != 0 { fetch32(c, m); } else { fetch16(c, m); } }
-        if (ext & 7) != 0 && (ext & 2) != 0 { if (ext & 1) != 0 { fetch32(c, m); } else { fetch16(c, m); } }
-        return;
-    }
-    if mode == 7 {
-        if reg == 0 || reg == 2 || reg == 4 { fetch16(c, m); }
-        else if reg == 1 || reg == 3 { fetch32(c, m); }
-    }
-}
-
-// 68040 は FPU を持つ (m40_fpu.goose)。68030 は FPU なしで、命令を読み飛ばす (arcl と同じ)。
-fn x_040fpu0(c: Cpu30&, m: M68kMMU&, op: i32) { if g_m40 { fpu_op0(c, m); } else { absorb_fpu(c, m, op); } }
-fn x_040fpu1(c: Cpu30&, m: M68kMMU&, op: i32) { if g_m40 { fpu_op1(c, m); } else { absorb_fpu(c, m, op); } }
-
-fn absorb_fpu(c: Cpu30&, m: M68kMMU&, op: i32) {
-    match (op >> 6) & 3 {
-        0 => { let w = fetch16(c, m); skip_ea(c, m, w & 0x3F); },
-        1 => { fetch16(c, m); },
-        2 => { fetch16(c, m); fetch16(c, m); },
-        _ => { fetch16(c, m); fetch32(c, m); },
-    }
-}
+// 68040 は FPU を持つ (m40_fpu.goose)。X68030 の 68030 は FPU なし (FPU ボードなし) で、FPU の命令は
+// F ライン例外。IPL は $000CBD に FPU なしと書き、FLOAT2.X などのエミュレータが F ラインで受ける (XEiJ の
+// -copro0=0 と同じ)。前は arcl に合わせて命令を読み飛ばしていたので、IPL が FPU ありと判断していた。
+fn x_040fpu0(c: Cpu30&, m: M68kMMU&, op: i32) { if g_m40 { fpu_op0(c, m); } else { line1111(c, m); } }
+fn x_040fpu1(c: Cpu30&, m: M68kMMU&, op: i32) { if g_m40 { fpu_op1(c, m); } else { line1111(c, m); } }
 
 // PMOVE / PFLUSH / PTEST (68030 の MMU)。m30_mmu.goose。
 fn x_pmmu(c: Cpu30&, m: M68kMMU&, op: i32) {

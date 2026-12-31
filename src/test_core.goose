@@ -1635,6 +1635,36 @@ fn test_m40_fpu() {
     m30::select_cpu(false);
 }
 
+// X68030 の 68030 は MC68EC030 で FPU なし (XEiJ の -copro0=0 と同じ): FPU とほかのコプロセッサの命令は
+// F ライン例外、PMOVE で MMU のレジスタに書いても変わらず、読むと 0。
+fn test_m30_ec030() {
+    fresh();
+    let m .= g_mmu;
+    m30::bus_clear_fault(m);
+    m30::select_cpu(false);
+    var c = Cpu30 {};
+    c.sr = 0x2700;
+    c.a[7] = 0x8000;
+    c.a[0] = 0x3000;
+    m30::bus_w32(m, 0x2C, 0x4000);
+    c.pc = 0x2000;
+    m30::bus_w16(m, 0x2000, 0xF280); m30::bus_w16(m, 0x2002, 0x0000);   // FNOP
+    m30::step(c, m);
+    check_eq("m30 ec030: an FPU op takes the F-line vector (no FPU)", c.pc, 0x4000);
+    c.pc = 0x2000; c.a[7] = 0x8000;
+    m30::bus_w16(m, 0x2000, 0xF600); m30::bus_w16(m, 0x2002, 0x0000);   // コプロセッサ ID 3
+    m30::step(c, m);
+    check_eq("m30 ec030: coprocessor ID 3 takes the F-line vector", c.pc, 0x4000);
+    c.pc = 0x2000; c.a[7] = 0x8000;
+    m30::bus_w32(m, 0x3000, 0x82C07760);
+    m30::bus_w16(m, 0x2000, 0xF010); m30::bus_w16(m, 0x2002, 0x4000);   // PMOVE (A0),TC
+    m30::bus_w16(m, 0x2004, 0xF010); m30::bus_w16(m, 0x2006, 0x4200);   // PMOVE TC,(A0)
+    m30::step(c, m);
+    check("m30 ec030: PMOVE to TC turns on no translation", c.pc == 0x2004 && !m30::mmu_on());
+    m30::step(c, m);
+    check("m30 ec030: PMOVE from TC reads 0", c.pc == 0x2008 && m30::bus_r32(m, 0x3000) == 0);
+}
+
 fn test_mercury() {
     fresh();
     mcry::set_enabled(false);
@@ -1773,6 +1803,7 @@ fn main() {
     test_mercury();
     test_m30_bus();
     test_m40_fpu();
+    test_m30_ec030();
     test_spc030();
     print(g_checks - g_failures, " / ", g_checks, " checks passed");
     if g_failures > 0 { exit(1); }
