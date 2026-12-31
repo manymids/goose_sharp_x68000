@@ -1708,6 +1708,24 @@ fn test_mercury() {
     check("mercury: a state with the unit does not load without it", !mcry::load_from(saved[..], false));
     mcry::set_enabled(true);
 
+    // 終わったチャネルに次のブロックを予約すると、タイミングエラーになる
+    g_mmu.dmac.ack_irq();
+    g_mmu.dmac.write(0xE840A7, 0x69);
+    g_mmu.dmac.write(0xE84080, 0xFF);
+    g_mmu.dmac.write(0xE84087, 0x48);
+    check("dmac: CNT on a channel that has ended is a timing error",
+        g_mmu.dmac.read(0xE84081) == 0x02 && (g_mmu.dmac.ch[2].csr & 0x98) == 0x90 && (g_mmu.dmac.ch[2].ccr & 0x40) == 0);
+    check("dmac: the timing error asks with the error vector", g_mmu.dmac.peek_irq() == 0x69);
+    g_mmu.dmac.ack_irq();
+    g_mmu.dmac.write(0xE84080, 0xFF);
+    mercury_dma(3);
+    g_mmu.dmac.write(0xE84087, 0x48);
+    check("dmac: CNT on a running channel books the next block",
+        (g_mmu.dmac.ch[2].ccr & 0x40) != 0 && (g_mmu.dmac.ch[2].csr & 0x10) == 0);
+    g_mmu.dmac.write(0xE84087, 0x10);
+    g_mmu.dmac.write(0xE84080, 0xFF);
+    g_mmu.dmac.ack_irq();
+
     // YMF288 のタイマ A で割り込み (レベル 4)
     mercury_fm(0x24, 0xFF);
     mercury_fm(0x25, 0x03);
