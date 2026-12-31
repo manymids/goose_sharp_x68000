@@ -1,8 +1,11 @@
-// MC68030 の PMMU (PMOVE と番地の変換) と、68040 の MMU (MOVEC で書くレジスタと番地の変換)。arcl_windows_x68k の Musashi (m68kmmu.h、030 の表引きを使わない形) と同じ範囲:
-//   - PMOVE で TC、SRP、CRP、TT0、TT1、MMUSR を読み書きする。PFLUSH、PLOAD、PTEST、PVALID は何もしない。
-//   - TC の E が立っている間、データの読み書きの番地を表 (最大 3 段、ATC なし) で変換する。
-//   - 不正な記述子に当たると例外にせず、PMMU を止めて番地をそのまま使う。
-//   - PMOVE の実効アドレスは Musashi の FPU の補助関数と同じ範囲だけ受け付け、ほかは F ライン例外。
+// X68030 の MC68EC030 (MMU なし) の PMOVE と、68040 の MMU (MOVEC で書くレジスタと番地の変換)。
+//
+// X68030 の CPU は MC68EC030 で、PMMU を持たない。XEiJ と同じく、PMOVE で MMU のレジスタ (TC、SRP、CRP、
+// TT0、TT1、MMUSR) へ書いても何も変わらず、読むと 0 になる。PFLUSH、PLOAD、PTEST、PVALID は何もしない。
+// 番地は変換しない。IPL は $000CBE に MMU なしと書く。前は arcl_windows_x68k の Musashi (m68kmmu.h) に
+// 合わせた 68030 の PMMU を持っていたので、IPL が MMU ありと判断していた。
+//
+// 68040 の MMU は Musashi と同じ範囲: TC の E が立っている間、データの読み書きの番地を表で変換する。
 //
 // 元の m68kmmu.h (MAME): Copyright R. Belmont, Hans Ostermeyer, Sven Schnelle。BSD-3-Clause。
 // 条件の本文は COPYING.mame にある。
@@ -166,17 +169,6 @@ fn translate40(m: M68kMMU&, addr: u32, fc: u32, read: bool) -> u32 {
     return out;
 }
 
-fn tc_valid(tc: u32) -> bool {
-    let ps = (tc >> 20) & 15;
-    var total = ps + ((tc >> 16) & 15);
-    if ps < 8 { return false; }
-    for k in 4 {
-        let bits = (tc >> ((12 - 4 * k) as! u32)) & 15;
-        if bits == 0 { break; }
-        total += bits;
-    }
-    return total == 32;
-}
 
 // Musashi の FPU の補助関数で扱えない実効アドレス: F ライン例外で命令を打ち切る。
 // (Musashi は命令の残りを飛ばすので、命令の表のサイクルも足さない。)
@@ -325,56 +317,19 @@ fn pmmu_op(c: Cpu30&, m: M68kMMU&, op: i32) {
     if modes == 0xA000 || modes == 0x2800 || (modes & 0xFFF8) == 0x2C00 { return; }   // PFLUSHR, PVALID
     if (modes & 0xE000) == 0x8000 { return; }          // PTEST
     let kind = (modes >> 13) & 7;
-    let p .= g_pm;
-    if kind == 0 {
-        // TT0 / TT1
+    // MC68EC030: MMU のレジスタはない。書き込みは実効アドレスを読むだけで捨て、読み出しは 0。
+    if kind == 0 || kind == 2 {
         let which = (modes >> 10) & 7;
-        if which != 2 && which != 3 { return; }
+        let wide = kind == 2 && (which == 2 || which == 3);
         if (modes & 0x200) != 0 {
-            write_ea_32(c, m, ea, if which == 2 { p.tt0 } else { p.tt1 });
+            if wide { write_ea_64(c, m, ea, 0, 0); } else { write_ea_32(c, m, ea, 0); }
         } else {
-            let v, ok = read_ea_32(c, m, ea);
-            if !ok || bus_fault(m) { return; } // 読み込みが失敗したら Musashi はここで打ち切る
-            if which == 2 { p.tt0 = v; } else { p.tt1 = v; }
-        }
-        return;
-    }
-    if kind == 2 {
-        let reg = (modes >> 10) & 7;
-        if (modes & 0x200) != 0 {
-            if reg == 0 { write_ea_32(c, m, ea, p.tc); }
-            else if reg == 2 { write_ea_64(c, m, ea, p.srp_limit, p.srp_aptr); }
-            else if reg == 3 { write_ea_64(c, m, ea, p.crp_limit, p.crp_aptr); }
-            return;
-        }
-        if reg == 0 {
-            let v, ok = read_ea_32(c, m, ea);
-            if !ok || bus_fault(m) { return; } // 読み込みが失敗したら Musashi はここで打ち切る
-            p.tc = v;
-            if (v & 0x80000000) != 0 {
-                if !tc_valid(v) {
-                    p.tc = v & 0x7FFFFFFF;
-                    p.enabled = false;
-                    exception_trap(c, m, 56);
-                    return;
-                }
-                p.enabled = true;
-            } else {
-                p.enabled = false;
-            }
-        } else if reg == 2 || reg == 3 {
-            let hi, lo, ok = read_ea_64(c, m, ea);
-            if !ok || bus_fault(m) { return; } // 読み込みが失敗したら Musashi はここで打ち切る
-            if reg == 2 { p.srp_limit = hi; p.srp_aptr = lo; } else { p.crp_limit = hi; p.crp_aptr = lo; }
-            if (hi & 3) == 0 { exception_trap(c, m, 56); }
+            if wide { read_ea_64(c, m, ea); } else { read_ea_32(c, m, ea); }
         }
         return;
     }
     if kind == 3 {
-        if (modes & 0x200) != 0 { write_ea_16(c, m, ea, p.mmusr); }
-        else {
-            let v, ok = read_ea_16(c, m, ea);
-            if ok && !bus_fault(m) { p.mmusr = v; }
-        }
+        if (modes & 0x200) != 0 { write_ea_16(c, m, ea, 0); } else { read_ea_16(c, m, ea); }
+        return;
     }
 }
