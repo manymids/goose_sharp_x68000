@@ -117,15 +117,26 @@ FIELDS = ['d0','d1','d2','d3','d4','d5','d6','d7','a0','a1','a2','a3','a4','a5',
 if M40:
     FIELDS += ['urp','srp','itt0','itt1','dtt0','dtt1','mmusr40','fpcr','fpsr','fpiar'] + ['fp%d%s' % (i, x) for i in range(8) for x in ('e', 'h', 'l')]
 bad = {}
+# 既知の違い: X68030 の 68030 は XEiJ に合わせて MC68EC030 (FPU なし、PMMU なし) にしたので、F ラインの命令
+# (FPU とほかのコプロセッサは F ライン例外、PMOVE は MMU のレジスタを持たない) は arcl の Musashi と合わない。
+known = {}
+def known_difference(op):
+    if M40 or (op & 0xF000) != 0xF000: return None
+    return 'F-line, no FPU (XEiJ)' if ((op >> 9) & 7) != 0 else 'PMOVE, 68EC030 (XEiJ)'
 for i, t in enumerate(tests):
     if a[i] == b[i]: continue
     if a[i] == 'skip': continue
     op = int(t.split()[38 + (34 if M40 else 0)], 16)
+    why = known_difference(op)
+    if why:
+        known[why] = known.get(why, 0) + 1
+        continue
     n = names[op]
     fa, fb = a[i].split(), b[i].split()
     diff = [FIELDS[k] if k < len(FIELDS) else 'mem' for k in range(max(len(fa), len(fb))) if k >= len(fa) or k >= len(fb) or fa[k] != fb[k]]
     bad.setdefault(n, []).append((t, a[i], b[i], diff))
 print('tests', len(tests), 'oracle-hang', hang, 'mismatch', sum(len(v) for v in bad.values()), 'handlers', len(bad))
+for why, count in sorted(known.items()): print('known difference: %-24s %d' % (why, count))
 for n, lst in sorted(bad.items(), key=lambda kv: -len(kv[1]))[:int(os.environ.get('SHOW', '25'))]:
     t, x, y, d = lst[0]
     print('%-22s %4d  diff=%s' % (n, len(lst), ','.join(sorted(set(d), key=d.index))[:60]))
