@@ -443,6 +443,8 @@ fn check_wide(mmu: M68kMMU&, a: u32, write: bool) -> bool {
 // 68000 の X68000 で CPU のバスアクセス 1 回ごとのウェイト (1/40 サイクル単位。XEiJ mpuSetWait、
 // 実機で測った値): DRAM のリフレッシュ 1/8、ビデオコントローラ 0.6、CRTC/ポート/スプライト/SRAM/ROM 1、GVRAM 1.1、
 // RTC/OPM/ADPCM/FDC/HDC/PPI/IOI 1.7、TVRAM 2、SRAM 2、パレット 2.6、MFP 4.3、SCC 6、DMAC 15。
+let SPRITE_REG_WAIT40: i32 = 150; // 3.75 サイクル
+let SPRITE_PCG_WAIT40: i32 = 125; // 3.125 サイクル
 fn bus_wait40(a: u32) -> i32 {
     if a < 0xC00000 { return 5; }
     if a < 0xE00000 { return 44; }
@@ -459,6 +461,10 @@ fn bus_wait40(a: u32) -> i32 {
     if a < 0xE9A000 { return 240; }
     if a < 0xE9E000 { return 68; }
     if a >= 0xED0000 && a < 0xED4000 { return 80; } // SRAM: XEiJ はウェイトを 2 回数える
+    // スプライトスクロールレジスタ ($EB0000-$EB07FF) とパターンエリア ($EB8000-$EBFFFF)。XEiJ 0.26 で
+    // 足されたウェイトに合わせた値 (XEiJ 0.26.10.08 の 10 MHz で、ループの回数から測った)。
+    if a >= 0xEB0000 && a < 0xEB0800 { return SPRITE_REG_WAIT40; }
+    if a >= 0xEB8000 && a < 0xEC0000 { return SPRITE_PCG_WAIT40; }
     return 40;
 }
 
