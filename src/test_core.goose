@@ -813,6 +813,22 @@ fn test_disk_hdd_and_media() {
     check("power on empties every drive", !disk::fd_loaded(0) && !disk::hdd_loaded() && !g_disk.media_pending);
 }
 
+// 空の SRAM を IPL が埋めるとき、RAM の大きさは設定した大きさになる (XEiJ と同じ)。
+fn test_sram_ram_size() {
+    g_mmu.init();
+    x68k_sram_set_write_enable(1);
+    let ram = x68k_ram_limit() as! u32;
+    g_mmu.inst_pc = 0xFF0100;
+    g_mmu.write8(0xED0008, 0x00); g_mmu.write8(0xED0009, 0x10); g_mmu.write8(0xED000A, 0x00); g_mmu.write8(0xED000B, 0x00);
+    let got = ((x68k_sram_read(8) as u32) << 24) | ((x68k_sram_read(9) as u32) << 16) | ((x68k_sram_read(10) as u32) << 8) | x68k_sram_read(11);
+    check_eq("sram: the IPL's RAM size becomes the configured size", got, ram);
+    g_mmu.inst_pc = 0x010000;
+    g_mmu.write8(0xED0009, 0x20);
+    check_eq("sram: a program's write of the RAM size stays", x68k_sram_read(9), 0x20);
+    g_mmu.write8(0xED0009, (ram >> 16) as! u8);
+    x68k_sram_set_write_enable(0);
+}
+
 // 8255 ポート C と OPM の控え。どちらも MMU が持ち、チェックポイントに入る。
 fn test_io_latches() {
     g_mmu.init();
@@ -1805,6 +1821,7 @@ fn main() {
     test_disk_d88();
     test_disk_hdd_and_media();
     test_io_latches();
+    test_sram_ram_size();
     test_mcp_args();
     test_launch_args();
     test_adpcm();

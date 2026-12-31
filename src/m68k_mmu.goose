@@ -875,9 +875,22 @@ fn io_write8(mmu: M68kMMU&, a: u32, val: u8) {
         PAGE_MERCURY => { mcry::write(a, val); },
         _ => {
             if a >= 0xEB8000 && a < 0xEC0000 { mmu.write_bgram((a - 0xEB8000) as i32, val); }
-            else if a >= 0xED0000 && a < 0xED4000 { x68k_sram_write((a - 0xED0000) as i32, val); }
+            else if a >= 0xED0000 && a < 0xED4000 { mmu.write_sram((a - 0xED0000) as i32, val); }
         },
     }
+}
+
+// SRAM への書き込み。空の SRAM (sram.dat なし) を見つけた IPL は既定の中身を書くが、RAM の大きさ
+// ($ED0008-$ED000B) は 1 MB (X68030 は 4 MB) と書く。XEiJ と同じく、IPL ROM の中から書かれた RAM の
+// 大きさは、設定した大きさ (--ram) に置き換える。ソフト (SWITCH.X など) の書き込みはそのまま。
+fn write_sram(mmu: M68kMMU&, off: i32, val: u8) {
+    if off >= 8 && off < 12 && (mmu.inst_pc & 0xFFFFFF) >= 0xFA0000 {
+        let ram = x68k_ram_limit() as! u32;
+        let shift = ((11 - off) * 8) as! u32;
+        x68k_sram_write(off, ((ram >> shift) & 0xFF) as! u8);
+        return;
+    }
+    x68k_sram_write(off, val);
 }
 
 // 8 bit 書き込み。RAM、GVRAM、TVRAM の順に見て、残りは mmu::io_write8 へ。
