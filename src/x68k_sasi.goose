@@ -1,7 +1,7 @@
 // SASI (Shugart Associates System Interface) Hard Disk Controller for X68000.
 //
-// Clean-room Goose implementation written from the SASI / X68000 SASI
-// hardware interface specification (GPLv2).
+// Goose implementation rewritten from the SASI / X68000 SASI
+// hardware interface specification (GPL-2.0-or-later).
 
 import .x68k_disk;
 

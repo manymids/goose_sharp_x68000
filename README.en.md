@@ -225,12 +225,12 @@ As in arcl, `--cpu 68040` is the X68030 machine with its CPU replaced by a 68040
 - **Integer unit:** the instruction table is the 68030's, plus the 68040's MOVE16, CINV, CPUSH and PFLUSH; PMOVE takes the F-line exception. MOVEC reads and writes the 68040 registers (TC, ITT0/1, DTT0/1, URP, SRP, MMUSR), and CAAR is an illegal instruction. Cycle counts are Musashi's 68040 table.
 - **MMU:** as in Musashi, addresses are translated whenever bit 15 of TC or the enable bit of an ITT/DTT is set (three-level tables with 4K/8K pages, no ATC). A failed table walk is not an exception: the address is used as is.
 - **Exceptions:** a bus error stacks Musashi's 7-word frame (the 68000's shape); an address error stacks format A.
-- **FPU:** Musashi's FPU (a subset of the 68881/68882) is ported: FMOVE (integer, single, double, extended and packed decimal), FINT, FINTRZ, FSQRT, FABS, FNEG, FGETEXP, FADD, FSUB, FMUL, FDIV, FSMUL and FSDIV (both kept at extended precision), FREM, FCMP, FTST, FMOVECR, FMOVE/FMOVEM of the control registers, FMOVEM (only the modes Musashi handles), FScc (Dn and (d16,An)), FBcc, and FSAVE/FRESTORE (an IDLE frame). Other instructions and addressing modes take the F-line exception, as in Musashi. Extended-precision arithmetic is implemented clean-room in `src/m40_softfloat.goose` (IEEE 754-1985 80-bit extended precision, GPLv2). The rounding mode changes only when FPCR is written with FMOVE, and only the condition codes of FPSR change. Packed decimal goes through a double (17 digits), as in Musashi.
+- **FPU:** Musashi's FPU (a subset of the 68881/68882) is ported: FMOVE (integer, single, double, extended and packed decimal), FINT, FINTRZ, FSQRT, FABS, FNEG, FGETEXP, FADD, FSUB, FMUL, FDIV, FSMUL and FSDIV (both kept at extended precision), FREM, FCMP, FTST, FMOVECR, FMOVE/FMOVEM of the control registers, FMOVEM (only the modes Musashi handles), FScc (Dn and (d16,An)), FBcc, and FSAVE/FRESTORE (an IDLE frame). Other instructions and addressing modes take the F-line exception, as in Musashi. Extended-precision arithmetic is rewritten from the IEEE 754 and MC68040 specifications in `src/m40_softfloat.goose` (80-bit extended precision). The rounding mode changes only when FPCR is written with FMOVE, and only the condition codes of FPSR change. Packed decimal goes through a double (17 digits), as in Musashi.
 - **State:** the FPU and the 68040 MMU registers are part of saved states (state version 16). A 68030 state and a 68040 state do not load into each other.
 
 Where the 68040 differs from arcl:
 
-- Musashi's SoftFloat may never finish FDIV or FSQRT of an unnormal (a nonzero exponent with the integer bit clear). arcl and this emulator run the same arithmetic, so both hang.
+- arcl (Musashi's SoftFloat) may never finish FDIV or FSQRT of an unnormal (a nonzero exponent with the integer bit clear). This emulator normalizes it first and runs a fixed number of steps, so it does not hang.
 - With a digit of 10-15 in a packed decimal, or with a negative k-factor and a large exponent, arcl's result is undefined (it reads past the end of a C string). This emulator reads past the end as 0.
 
 ## ARCL MCP
@@ -458,17 +458,17 @@ goose build src/test_core.goose -o ./test_core
 | [src/main.goose](src/main.goose) / [src/launch_args.goose](src/launch_args.goose) | Startup, GUI/ARCL event loop / parsing launch arguments |
 | `src/m68k_*` | CPU instructions, MMU |
 | `src/m30_*` | The 68030 and 68040 integer units and MMUs, the X68030 bus (checked against Musashi with [tools/m30/](tools/m30/README.md)) |
-| `src/m40_*` | The 68040 FPU, clean-room 80-bit extended-precision arithmetic, packed decimal conversion |
-| `src/x68k_mfp/fdc/dmac/sasi/rtc.goose` | Peripherals (clean-room GPLv2) |
+| `src/m40_*` | The 68040 FPU, 80-bit extended-precision arithmetic (rewritten from the specifications), packed decimal conversion |
+| `src/x68k_mfp/fdc/dmac/sasi/rtc.goose` | Peripherals (rewritten from the datasheets) |
 | [src/x68k_dma_bus.goose](src/x68k_dma_bus.goose) | DMAC channel 1-3 transfers (through the MMU; the channel 0 FDC transfer lives in the MMU) |
-| [src/x68k_adpcm.goose](src/x68k_adpcm.goose) / [src/x68k_opm.goose](src/x68k_opm.goose) | ADPCM (MSM6258, clean-room GPLv2) / FM synthesis (YM2151, ported from ymfm, BSD-3-Clause) |
+| [src/x68k_adpcm.goose](src/x68k_adpcm.goose) / [src/x68k_opm.goose](src/x68k_opm.goose) | ADPCM (MSM6258, rewritten from the datasheet) / FM synthesis (YM2151, ported from ymfm, BSD-3-Clause) |
 | [src/x68k_disk.goose](src/x68k_disk.goose) | FD (XDF, D88, DIM) and HDD images |
-| [src/x68k_ppu.goose](src/x68k_ppu.goose) | Scanline processing and rendering composition (clean-room GPLv2) |
+| [src/x68k_ppu.goose](src/x68k_ppu.goose) | Scanline processing and rendering composition (rewritten from the hardware specifications) |
 | [src/x68k_emu.goose](src/x68k_emu.goose) | Frame progression and shared reset logic |
 | [src/x68k_state.goose](src/x68k_state.goose) | Shared save logic for regular saves, snapshots, and rewind, including the copies of RAM and the disk images |
 | [src/x68k_session.goose](src/x68k_session.goose) / [src/x68k_input.goose](src/x68k_input.goose) | Shared execution control and input handling across frontends |
 | [src/x68k_sylvia.goose](src/x68k_sylvia.goose) / [src/x68k_olivia.goose](src/x68k_olivia.goose) | Sylvia (native sprites, `$EB7000`) / Olivia (native 3D, `$EB5000`) |
-| [src/x68k_mercury.goose](src/x68k_mercury.goose) / [src/x68k_ymf288.goose](src/x68k_ymf288.goose) | Mercury Unit (PCM and MU4, `$ECC000`, clean-room GPLv2) / its FM+SSG chip (YMF288, clean-room using ymfm tables) |
+| [src/x68k_mercury.goose](src/x68k_mercury.goose) / [src/x68k_ymf288.goose](src/x68k_ymf288.goose) | Mercury Unit (PCM and MU4, `$ECC000`, rewritten from the specifications) / its FM+SSG chip (YMF288, rewritten on the ymfm tables) |
 | [src/x68k_break.goose](src/x68k_break.goose) | The breakpoint and watchpoint table |
 | [src/mcp_server.goose](src/mcp_server.goose) / [src/mcp_args.goose](src/mcp_args.goose) | JSON-RPC parsing, exposed tools, responses / reading tool arguments |
 | [src/x68k_config.goose](src/x68k_config.goose) | GUI INI handling. Independent of machine save states |
@@ -504,6 +504,6 @@ When reporting a bug, please include the build type, operating system and enviro
 
 ## License and provenance
 
-This project is distributed under the **GNU General Public License v2.0** ([LICENSE](LICENSE)). All previously non-commercial / GPL-incompatible components (Keropi/px68k peripheral & PPU code, FMGEN, and SoftFloat Release 2b) have been removed and replaced with clean-room Goose implementations or BSD-3-Clause (`ymfm`, [COPYING.ymfm](COPYING.ymfm)) / MIT (`Musashi`, [COPYING.musashi](COPYING.musashi)) code. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for details and [COMPAT_REPORT.md](COMPAT_REPORT.md) for compatibility verification results. Note the distinction between the Goose compiler's own license and this emulator's license.
+This project is distributed under the **GNU General Public License, version 2 or (at your option) any later version (GPL-2.0-or-later)** (version 2 is in [LICENSE](LICENSE)). All previously non-commercial / GPL-incompatible components (Keropi/px68k peripheral & PPU code, FMGEN, and SoftFloat Release 2b) have been removed and replaced with Goose code rewritten from the specifications, or BSD-3-Clause (`ymfm`, [COPYING.ymfm](COPYING.ymfm)) / MIT (`Musashi`, [COPYING.musashi](COPYING.musashi)) code, plus BSD-3-Clause parts of MAME ([COPYING.mame](COPYING.mame)). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for details and [COMPAT_REPORT.md](COMPAT_REPORT.md) for compatibility verification results. Note the distinction between the Goose compiler's own license and this emulator's license.
 
 Rights to the BIOS, CG-ROM, OS, games, and disk images belong to their respective rights holders. The source distribution does not include this actual data, nor any personal SRAM or configuration files.

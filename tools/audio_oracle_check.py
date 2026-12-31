@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Strict XNR-grade audio oracle cross-match for Goose Sharp X68000 (GPLv2)
+Strict XNR-grade audio oracle cross-match for Goose Sharp X68000 (GPL-2.0-or-later)
 vs Reference px68k ARCL binary (arcl_windows_x68k.exe).
 
 1. Isolated chip cases (identical 68000 register writes on both emulators):

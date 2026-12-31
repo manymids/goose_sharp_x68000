@@ -1,5 +1,5 @@
-// Clean-room IEEE 754 80-bit extended-precision floating-point arithmetic
-// for the MC68040 FPU (written from the IEEE 754-1985 and MC68040 specifications).
+// IEEE 754 80-bit extended-precision floating-point arithmetic
+// for the MC68040 FPU (rewritten from the IEEE 754-1985 and MC68040 specifications).
 //
 // Format of Fx80:
 //   hi: bit 15 = sign, bits 14..0 = 15-bit biased exponent (bias = 0x3FFF)

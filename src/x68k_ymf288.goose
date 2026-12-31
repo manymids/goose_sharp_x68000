@@ -1,6 +1,6 @@
 // YMF288 (OPN3-L) FM + SSG sound synthesizer for Mercury Unit.
 //
-// Clean-room Goose implementation built on the shared Yamaha FM hardware tables
+// Goose implementation built on the shared Yamaha FM hardware tables
 // in x68k_opm.goose (ymfm, BSD-3-Clause). Contains no FMGEN code or tables.
 // See COPYING.ymfm and THIRD_PARTY_NOTICES.md for license terms.
 

@@ -1,7 +1,7 @@
 // Zilog Z8530 SCC (mouse interface on Channel B) for X68000.
 //
-// Clean-room Goose implementation written from the Zilog Z8530 datasheet
-// and X68000 MSCTRL / mouse serial packet specification (GPLv2).
+// Goose implementation rewritten from the Zilog Z8530 datasheet
+// and X68000 MSCTRL / mouse serial packet specification (GPL-2.0-or-later).
 
 namespace scc;
 

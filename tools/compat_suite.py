@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """
-Compatibility verification suite for Goose Sharp X68000 (GPLv2 clean-room build)
+Compatibility verification suite for Goose Sharp X68000 (the rewritten GPL build)
 vs Reference px68k ARCL binary (arcl_windows_x68k.exe).
 
 Covers:
   1. Real software screen & gameplay comparison (HUMAN302, SION II, CH68K,
      Salamander, Space Harrier, Final Fight, XDOOM)
   2. OPM FM + ADPCM audio comparison (RMS dB, peak, FFT spectrum correlation)
-  3. 68040 FPU (SoftFloat clean-room) & X68030 SCSI boot verification
+  3. 68040 FPU (rewritten SoftFloat) & X68030 SCSI boot verification
   4. State save/load determinism (arcl_save_state / arcl_load_state) & test_core
 """
 import argparse

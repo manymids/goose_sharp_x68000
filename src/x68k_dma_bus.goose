@@ -1,7 +1,7 @@
 // X68000 DMA channel transfer pumps (Ch1 SASI, Ch2 Mercury/general, Ch3 ADPCM).
 //
-// Clean-room Goose implementation written from the Hitachi HD63450 datasheet
-// and X68000 hardware specifications (GPLv2).
+// Goose implementation rewritten from the Hitachi HD63450 datasheet
+// and X68000 hardware specifications (GPL-2.0-or-later).
 
 import .m68k_mmu;
 import .x68k_dmac;

@@ -1,0 +1,47 @@
+MAME-derived parts of goose_sharp_x68000
+
+The files below were translated to Goose from code that arcl_windows_x68k
+took from MAME. In MAME today those source files carry these lines:
+
+  src/devices/cpu/m68000/m68kmmu.h
+    // license:BSD-3-Clause
+    // copyright-holders:R. Belmont, Hans Ostermeyer, Sven Schnelle
+    -> src/m30_mmu.goose (68030 PMMU and the 68040 MMU)
+
+  src/devices/cpu/m68000/m68kfpu.cpp
+    // license:BSD-3-Clause
+    // copyright-holders:Karl Stenerud, R. Belmont
+    -> src/m40_fpu.goose (68040 FPU instructions)
+
+  src/devices/machine/mb87030.cpp
+    // license:BSD-3-Clause
+    // copyright-holders:Sven Schnelle
+    -> src/x68k_spc030.goose (register and interrupt behaviour of the
+       MB89352 SPC; arcl's x68k/spc030.c follows it)
+
+The BSD-3-Clause terms, for each of the copyright holders named above:
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its
+   contributors may be used to endorse or promote products derived from
+   this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
