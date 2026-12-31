@@ -11,6 +11,7 @@ struct Options {
     content_path: u8[..HOST_PATH_BYTES] = [], // 起動するディスクイメージ。空ならディスクなし
     sys_dir: u8[..HOST_PATH_BYTES] = [],      // BIOS のフォルダ (--system-dir)
     dump_path: u8[..HOST_PATH_BYTES] = [],    // --dump-frame の出力先。空なら書かない
+    state_dir: u8[..HOST_PATH_BYTES] = [],    // --arcl-state-dir。ARCL の名前付きスロットのフォルダ。空なら実行ファイルの隣の arcl-state
     clock_mhz: i32 = 10,
     screen_w: i32 = 768,
     screen_h: i32 = 512,
@@ -56,7 +57,7 @@ fn number(text: const u8[:], lo: i64, hi: i64) -> i64, bool {
 fn takes_value(arg: const u8[:]) -> bool {
     return arg == "--mode" || arg == "--system-dir" || arg == "--clock" || arg == "--scale" || arg == "--frames"
         || arg == "--dump-frame" || arg == "--dump-after-frames" || arg == "--mcp-layers" || arg == "--ram" || arg == "--run-ahead"
-        || arg == "--cpu" || arg == "--machine";
+        || arg == "--cpu" || arg == "--machine" || arg == "--arcl-state-dir";
 }
 
 // 値を取るオプション 1 つを opt に反映する。問題があればその説明を返す。
@@ -84,6 +85,9 @@ fn apply_value(opt: Options&, name: const u8[:], value: const u8[:]) -> const u8
         guard ok else { return "--frames must be a positive integer\n"; }
         opt.max_frames = n;
         opt.frames_set = true;
+    } else if name == "--arcl-state-dir" {
+        guard value.len > 0 else { return "--arcl-state-dir: the path is empty\n"; }
+        guard set_path(opt.state_dir, value) else { return "--arcl-state-dir: the path is too long\n"; }
     } else if name == "--dump-frame" {
         guard set_path(opt.dump_path, value) else { return "--dump-frame: the path is too long\n"; }
     } else if name == "--dump-after-frames" {

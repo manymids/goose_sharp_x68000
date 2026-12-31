@@ -942,13 +942,33 @@ fn test_mcp_args() {
     check_addr("addr: 0x prefix", "{\"a\":\"0x00FF0010\"}", 0xFF0010, true, true);
     check_addr("addr: $ prefix", "{\"a\":\"$e8a000\"}", 0xE8A000, true, true);
     check_addr("addr: h suffix", "{\"a\":\"1000h\"}", 0x1000, true, true);
-    check_addr("addr: bare hex digits", "{\"a\":\"ff\"}", 0xFF, true, true);
-    check_addr("addr: a decimal string", "{\"a\":\" 255 \"}", 255, true, true);
+    check_addr("addr: 0X and H forms", "{\"a\":\"0XfF\"}", 0xFF, true, true);
+    check_addr("addr: H suffix in capitals", "{\"a\":\"2000H\"}", 0x2000, true, true);
+    // ARCL 12.4: 接頭辞も接尾辞も無い文字列は、10 進とも 16 進とも読まない
+    check_addr("addr: bare hex digits are refused", "{\"a\":\"ff\"}", 0, true, false);
+    check_addr("addr: a bare decimal string is refused", "{\"a\":\" 255 \"}", 0, true, false);
+    check_addr("addr: a prefix with no digits", "{\"a\":\"0x\"}", 0, true, false);
     check_addr("addr: more than 32 bits", "{\"a\":\"0x100000000\"}", 0, true, false);
     check_addr("addr: not a number", "{\"a\":\"zz\"}", 0, true, false);
     check_addr("addr: a boolean", "{\"a\":true}", 0, true, false);
     check_addr("addr: a fraction", "{\"a\":1.5}", 0, true, false);
     check_addr("addr: absent is not an error", "{\"b\":1}", 0, false, true);
+
+    // ARCL 12.1: 型の違う引数 (-32602 にするもの)
+    var bad: u8[>..] = [];
+    check("types: correct types pass", !arg_type_error("{\"frames\":3,\"key\":\"a\",\"until_break\":false,\"slot\":\"x\",\"address\":\"0x10\"}", bad));
+    check("types: an integer slot is still accepted", !arg_type_error("{\"slot\":3}", bad));
+    check("types: frames as a string", arg_type_error("{\"frames\":\"3\"}", bad) && bad == "argument 'frames' must be an integer");
+    bad.clear();
+    check("types: a fraction is not an integer", arg_type_error("{\"frames\":1.5}", bad));
+    bad.clear();
+    check("types: until_break as a number", arg_type_error("{\"until_break\":1}", bad));
+    bad.clear();
+    check("types: key as a number", arg_type_error("{\"key\":65}", bad));
+    bad.clear();
+    check("types: address as a boolean", arg_type_error("{\"address\":true}", bad));
+    bad.clear();
+    check("types: unknown names are not checked", !arg_type_error("{\"steps\":[1],\"whatever\":true}", bad));
 
     // 壊れた入力は、キーが無いものとして扱う
     check("broken: text that is not JSON", !json_has("not json", "a") && !json_has("", "a"));
@@ -1012,6 +1032,10 @@ fn test_launch_args() {
     check("args: --run-ahead", launch::parse(["--run-ahead", "2"], o) == "" && o.run_ahead == 2 && o.ahead_set);
     o = LaunchOptions {};
     check("args: --run-ahead out of range", launch::parse(["--run-ahead", "5"], o) == "--run-ahead must be 0 to 4\n");
+    o = LaunchOptions {};
+    check("args: --arcl-state-dir", launch::parse(["--mcp", "--arcl-state-dir", "states"], o) == "" && o.state_dir == "states");
+    o = LaunchOptions {};
+    check("args: --arcl-state-dir must not be empty", launch::parse(["--arcl-state-dir", ""], o) == "--arcl-state-dir: the path is empty\n");
     o = LaunchOptions {};
     check("args: --help skips the other checks", launch::parse(["--no-window", "--help"], o) == "" && o.help);
 
@@ -1367,6 +1391,8 @@ fn test_breakpoints() {
     g_mmu.write32(0x3000, 0x11223344);
     check("break: a long write over the range hits on its first byte", g_break_hit.pending && g_break_hit.id == a
         && g_break_hit.address == 0x3002 && g_break_hit.value == 0x33 && g_break_hit.is_write);
+    check("break: the whole access is kept for the ARCL report", g_break_hit.access_address == 0x3000
+        && g_break_hit.access_size == 4 && g_break_hit.access_value == 0x11223344);
     g_break_hit = BreakHit {};
     g_mmu.read32(0x3000);
     check("break: a read does not trip a write watchpoint", !g_break_hit.pending);
