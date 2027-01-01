@@ -153,11 +153,15 @@ void win32_ui_wait_until_us(uint64_t target_us) {
     if (now >= target_us) return;
     // Safety clamp, as on Windows: never sleep longer than 30ms
     if (target_us - now > 30000) return;
-    // Sleep most of it, then spin for the last fraction of a millisecond
-    if (target_us - now > 1500) {
-        uint64_t ns = (target_us - now - 1000) * 1000;
-        struct timespec t = { (time_t)(ns / 1000000000ull), (long)(ns % 1000000000ull) };
-        nanosleep(&t, NULL);
+    // Sleep to 200 us before the time on the same clock (an absolute wait does not add up
+    // the time of a wakeup), then spin only for the rest. Sleeping to 1 ms before it spun
+    // about 1 ms of every frame, some 5% of a host core at 55 Hz.
+    if (target_us - now > 300) {
+        uint64_t at = target_us - 200;
+        struct timespec t = { (time_t)(at / 1000000ull), (long)((at % 1000000ull) * 1000) };
+        while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &t, NULL) != 0) {
+            if (mono_us() >= at) break; // interrupted by a signal past the time, or an error
+        }
     }
     while (mono_us() < target_us) {}
 }

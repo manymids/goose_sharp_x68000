@@ -939,8 +939,25 @@ void win32_ui_wait_until_us(uint64_t target_us) {
     // Safety clamp: never sleep longer than 30ms (prevents any accidental freeze/pause)
     if (diff_us > 30000) return;
 
-    // If more than 2.0ms remain, Sleep most of it to yield CPU cleanly
-    if (diff_us > 2000) {
+    // Windows 10 1803 and later have a high-resolution waitable timer: wait on it to
+    // 500 us before the time and spin only for the rest. Sleep() below leaves 1.5 to
+    // 2.5 ms of every frame to the spin. Older Windows refuse the flag, and the
+    // Sleep() way stays.
+    static HANDLE s_wait_timer = NULL;
+    static bool s_wait_timer_tried = false;
+    if (!s_wait_timer_tried) {
+        s_wait_timer_tried = true;
+        s_wait_timer = CreateWaitableTimerExW(NULL, NULL, 0x00000002 /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION */,
+                                              TIMER_ALL_ACCESS);
+    }
+    if (s_wait_timer != NULL && diff_us > 700) {
+        LARGE_INTEGER due;
+        due.QuadPart = -(LONGLONG)((diff_us - 500) * 10); // relative, in 100 ns
+        if (SetWaitableTimer(s_wait_timer, &due, 0, NULL, NULL, FALSE)) {
+            WaitForSingleObject(s_wait_timer, 30);
+        }
+    } else if (diff_us > 2000) {
+        // If more than 2.0ms remain, Sleep most of it to yield CPU cleanly
         DWORD sleep_ms = (DWORD)((diff_us - 1500) / 1000);
         if (sleep_ms > 0) {
             Sleep(sleep_ms);
