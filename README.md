@@ -274,7 +274,8 @@ stdio対応のMCPクライアントから、次のように起動します。初
 - **応答。** 成功は `content` に画像ブロック（あれば）とペイロードの JSON のテキスト 1 つ、`structuredContent` に同じペイロード。ツールの失敗は `isError: true` と `{"error": {"code", "message"}, ...}`。code は `bad_argument` `unknown_key` `layer_disabled` `limit_exceeded` `unsupported` `not_found` `path_denied` `busy` `internal`。エラーも含めてすべての応答に `machine`（`"x68k"`）`frame` `state` `running` が付きます。
 - **プロトコルの誤り。** 知らないツール、レイヤーを有効にしていないツール、型の違う引数（`"frames": "3"` など）は JSON-RPC の `-32602`。JSON として読めない行には `id: null` の `-32700` を返し、次の行からまた普通に答えます。
 - **番地。** JSON の整数か、`0x` / `$` / 末尾 `h` の付いた 16 進の文字列（`"0x2000"`、`"$2000"`、`"2000h"`）。`"2000"` のような何も付かない文字列は `bad_argument` です（以前は 10 進、a〜f を含めば 16 進と読んでいました）。出力は `"0x"` と小文字の 16 進。バイト列は `arcl_read_mem` も `arcl_write_mem` も `data`（小文字の 16 進。書き込みでは `data_hex` も可）。レジスタの値（`arcl_registers`、`arcl_step`、`arcl_stack`、`x68k_run_ahead` の `results`）も同じ `"0x…"` の小文字 16 進の文字列で、`arcl_write_registers` には番地と同じく整数か 16 進の文字列を渡します。
-- **保存。** `slot` は名前（`[A-Za-z0-9_-]`、1〜64 文字）で、ステートのフォルダ（`--arcl-state-dir DIR`。既定は実行ファイルの隣の `arcl-state`）に `<slot>.x68s` として残り、終了後も使えます。同じ名前は上書きします。`slot` の代わりに `path` も渡せます。応答は `slot` と `path`。以前の整数のスロット 0〜9 は名前 `"0"`〜`"9"` として受け（これもファイルになります）、引数が無ければ名前は `"0"` です。
+- **保存。** `slot` は名前（`[A-Za-z0-9_-]`、1〜64 文字）で、ステートのフォルダ（`--arcl-state-dir DIR`。既定は実行ファイルの隣の `arcl-state`）に `<slot>.x68s` として残り、終了後も使えます。同じ名前は上書きします。`slot` の代わりに `path`（`--arcl-allow-root` のフォルダの中）も渡せます。応答は `slot` と `path`。以前の整数のスロット 0〜9 は名前 `"0"`〜`"9"` として受け（これもファイルになります）、引数が無ければ名前は `"0"` です。
+- **ホストのファイル。** `path` を受けるツール（`arcl_screenshot`、`arcl_audio_record`、`arcl_save_state` / `arcl_load_state`、`arcl_mount`、`arcl_host_dir`、`x68k_run_ahead`）が触れるのは `--arcl-allow-root DIR`（繰り返し指定可）のフォルダの中だけで、外は `path_denied` です。指定しなければ作業フォルダだけです。相対パスは最初のフォルダから数え、応答の `path` は絶対パスになります。
 - **入力。** キーとボタンの名前は大文字小文字を区別せず、応答は小文字です（`enter` → `return`、`esc` → `escape`、`del` → `delete`、`ins` → `insert`、`bs` → `backspace`）。`arcl_key`・`arcl_joypad`・`arcl_mouse` の `tap` は `frames` ちょうど進めます。`arcl_mouse` に `action: tap` があり、`arcl_type` は `typed` と `dropped` を返します（キーの無い文字は飛ばします）。
 - **`arcl_input_macro`。** ステップは `{"tool": "arcl_key", "args": {...}}`（以前の `{"op": "key", ...}` も使えます）。先に全ステップを調べてから実行し、応答は `steps_completed`、`frames_used`、`results`（各ステップの応答）、失敗したときは `failed_step` と `error`。
 - **名前の変更。** `arcl_run_ahead` は共通の verb ではないので、一覧では `x68k_run_ahead` です。古い名前でも呼べます。
@@ -392,6 +393,7 @@ arcl_windows_x68k_goose.exe [options] [disk-image]
 | `--mcp` | ARCL MCPを有効化。GUI設定は不使用 |
 | `--mcp-layers LIST` | 公開するレイヤー。例: `all`、`l0,l1,l2` |
 | `--arcl-state-dir DIR` | ARCL の名前付きスロットのフォルダ。初期値は実行ファイルの隣の `arcl-state` |
+| `--arcl-allow-root DIR` | ARCL の `path` で読み書きしてよいフォルダ。繰り返し指定できる（8 個まで）。初期値は作業フォルダ |
 | `--no-window` | ウィンドウを開かない。GUI設定は不使用 |
 | `--frames N` | 通常実行をNフレームで終了。ARCLでは使用しない |
 | `--dump-frame PATH` | 通常実行のBMP保存先。拡張子は `.bmp` を推奨 |

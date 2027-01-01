@@ -72,6 +72,39 @@ int c_full_path(X68kByteView path_bytes, uint8_t *out, int cap) {
     return n;
 }
 
+int c_path_in_root(X68kByteView path_bytes, X68kByteView root_bytes, uint8_t *out, int cap) {
+    char path[PATH_CAP], root[PATH_CAP], joined[PATH_CAP * 2], full[PATH_MAX + PATH_CAP], real_root[PATH_MAX], real[PATH_MAX];
+    struct stat st;
+    size_t rn, n;
+    if (!out || cap < 1) return 0;
+    bind_path(path_bytes.data, (int)path_bytes.len, path, PATH_CAP);
+    bind_path(root_bytes.data, (int)root_bytes.len, root, PATH_CAP);
+    if (!path[0] || !root[0] || !realpath(root, real_root) || stat(real_root, &st) != 0 || !S_ISDIR(st.st_mode)) return 0;
+    if (path[0] == '/') snprintf(joined, sizeof(joined), "%s", path);
+    else snprintf(joined, sizeof(joined), "%s/%s", root, path);
+    if (realpath(joined, real)) {
+        snprintf(full, sizeof(full), "%s", real);
+    } else {
+        /* Not there yet: resolve its folder (links included) and keep the last name. A link that
+         * leads nowhere is refused, since writing through it would create its target. */
+        char *slash = strrchr(joined, '/');
+        char name[PATH_CAP];
+        if (!slash || lstat(joined, &st) == 0) return 0;
+        snprintf(name, sizeof(name), "%s", slash + 1);
+        if (slash == joined) slash[1] = 0;
+        else *slash = 0;
+        if (!name[0] || strcmp(name, ".") == 0 || strcmp(name, "..") == 0 || !realpath(joined, real)) return 0;
+        snprintf(full, sizeof(full), "%s/%s", strcmp(real, "/") == 0 ? "" : real, name);
+    }
+    rn = strlen(real_root);
+    if (rn == 1) rn = 0; /* "/" */
+    if (strncmp(full, real_root, rn) != 0 || (full[rn] && full[rn] != '/')) return -1;
+    n = strlen(full);
+    if (n >= (size_t)cap || n >= PATH_CAP) return 0;
+    memcpy(out, full, n + 1);
+    return 1;
+}
+
 /* Settings files written by old Windows builds are in the ANSI code page. Linux paths are
  * UTF-8 already, so the text is kept as it is. */
 int c_ansi_to_utf8(X68kByteView text, uint8_t *out, int cap) {

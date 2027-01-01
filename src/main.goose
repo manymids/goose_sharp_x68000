@@ -35,6 +35,8 @@ fn print_help() {
         "  --mcp                ARCL MCP over stdio; ignores GUI preferences\n",
         "  --mcp-layers LIST    l0,l1,l2,l3,l4 or all (default: l0,l1)\n",
         "  --arcl-state-dir DIR Folder of the ARCL named save slots (default: arcl-state beside the executable)\n",
+        "  --arcl-allow-root DIR  Folder that ARCL path arguments may use; repeatable, up to 8 (default: the working\n",
+        "                       directory)\n",
         "  --no-window          Headless; ignores GUI preferences\n",
         "  --frames N           Stop after N frames (non-MCP)\n",
         "  --dump-frame PATH    Write a BMP screenshot (non-MCP)\n",
@@ -416,6 +418,9 @@ fn main() {
     if opt.help { print_help(); return; }
     if opt.layers >= 0 { mcp::set_layers(opt.layers); }
     if opt.state_dir.len > 0 { mcp::set_state_dir(opt.state_dir[..]); }
+    for root in opt.allow_roots {
+        if !mcp::add_allow_root(root[..]) { launch_error(str("--arcl-allow-root: no such folder: ", root, "\n")); }
+    }
 
     let mcp_mode = opt.mcp_mode;
     let no_window = opt.no_window;

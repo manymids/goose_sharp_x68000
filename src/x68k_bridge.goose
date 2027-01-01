@@ -43,6 +43,9 @@ extern fn c_get_run_ahead() -> i32;
 extern fn c_gui_take_settings_changes(width: i32&) -> i32;
 // UTF-8 のパスの絶対パス (GetFullPathNameW) を UTF-8 で out に入れる。長さを返し、失敗なら 0。
 extern fn c_full_path(path: const u8[:], out: u8&, cap: i32) -> i32;
+// root の中のパスだけを通す。相対パスは root から数える。絶対パスを out に入れて 1。
+// 解決できない (root がフォルダでないときも) なら 0、root の外なら -1。
+extern fn c_path_in_root(path: const u8[:], root: const u8[:], out: u8&, cap: i32) -> i32;
 // ANSI コードページの文字列を UTF-8 にして out に入れる。長さを返し、失敗なら 0。
 extern fn c_ansi_to_utf8(text: const u8[:], out: u8&, cap: i32) -> i32;
 extern fn c_cpu_mhz_ok(mhz: i32) -> i32;

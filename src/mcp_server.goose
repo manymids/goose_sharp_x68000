@@ -30,6 +30,8 @@ let SERVER_VERSION = "1.1.0";
 // arcl_save_state / arcl_load_state の名前付きスロットを置くフォルダ (--arcl-state-dir)。
 // 空なら実行ファイルの隣の arcl-state。
 var ::g_state_dir: u8[>..] = [];
+// クライアントが渡す path で触れてよいフォルダ (--arcl-allow-root)。空なら作業フォルダだけ。
+var ::g_allow_roots: u8[>..] = []; // 1 つずつ、終わりに改行を付けて並べる
 fn reset(emu: X68kEmulator&) {
     session::reset(emu);
     g_console_cols = 0; g_console_rows = 0;
@@ -1228,6 +1230,46 @@ fn input_call(emu: X68kEmulator&, tool_name: const u8[:], args: const u8[:], id_
     return false;
 }
 
+// 触れてよいフォルダを足す。フォルダが無ければ false。
+fn add_allow_root(dir: const u8[:]) -> bool {
+    var full: u8[HOST_PATH_BYTES] = [0; HOST_PATH_BYTES];
+    if c_path_in_root(dir, dir, full[0], HOST_PATH_BYTES) == 0 { return false; }
+    let len = c_full_path(dir, full[0], HOST_PATH_BYTES);
+    if len <= 0 { return false; }
+    g_allow_roots.append(full[..len]);
+    g_allow_roots.push('\n');
+    return true;
+}
+
+// クライアントが渡した path を絶対パスにする。許したフォルダの外なら err に理由を入れて false (仕様 5.4)。
+// 相対パスは、最初に許したフォルダ (既定は作業フォルダ) から数える。
+fn resolve_path(path: const u8[:], out: u8[>..]&, err: u8[>..]&) -> bool {
+    var full: u8[HOST_PATH_BYTES] = [0; HOST_PATH_BYTES];
+    let roots: const u8[:] = if g_allow_roots.len > 0 { g_allow_roots[..] } else { ".\n" };
+    var start: i64 = 0;
+    var unresolved = false;
+    for i in roots.len {
+        if roots[i] != '\n' { continue; }
+        let r = c_path_in_root(path, roots[start..i], full[0], HOST_PATH_BYTES);
+        start = i + 1;
+        if r == 0 { unresolved = true; }
+        if r == 1 {
+            var n: i64 = 0;
+            while n < HOST_PATH_BYTES && full[n] != 0 { n += 1; }
+            out.append(full[..n]);
+            return true;
+        }
+    }
+    err.append(if unresolved { "the path could not be resolved (too long, or its folder does not exist)" }
+        else { "path is outside the folders this server may use (start it with --arcl-allow-root DIR; the default is its working directory)" });
+    return false;
+}
+
+// resolve_path の失敗に付ける code
+fn path_code(err: const u8[:]) -> const u8[:] {
+    return if find(err, "path is outside") >= 0 { "path_denied" } else { "bad_argument" };
+}
+
 // 名前付きスロットのフォルダ。--arcl-state-dir が無ければ実行ファイルの隣の arcl-state。
 fn state_dir() -> const u8[:] {
     if g_state_dir.len == 0 {
@@ -1289,8 +1331,7 @@ fn state_target(args: const u8[:], name: u8[>..]&, file: u8[>..]&, err: u8[>..]&
             return false;
         }
         name.clear();
-        file.append(path);
-        return true;
+        return resolve_path(path, file, err);
     }
     if !has_slot { name.append("0"); }
     file.append(state_dir());
@@ -1321,7 +1362,7 @@ fn tool_save_state(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:]) {
     var file: u8[>..] = [];
     var err: u8[>..] = [];
     if !state_target(args, name, file, err) {
-        write_err(emu, id_buf, "bad_argument", err);
+        write_err(emu, id_buf, path_code(err), err);
         return;
     }
     if name.len > 0 && !make_dir(state_dir()) {
@@ -1346,7 +1387,7 @@ fn tool_load_state(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:]) {
     var file: u8[>..] = [];
     var err: u8[>..] = [];
     if !state_target(args, name, file, err) {
-        write_err(emu, id_buf, "bad_argument", err);
+        write_err(emu, id_buf, path_code(err), err);
         return;
     }
     let e = session::load_file(emu, ARCL_FILE_SLOT, file);
@@ -1568,14 +1609,14 @@ fn tools_list(id_buf: const u8[:]) {
     resp.append("{\"name\":\"arcl_reset\",\"description\":\"Common (arcl). Reset the X68000 (CPU and devices). The machine stays paused.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}");
     if !first { resp.append(","); }
     first = false;
-    resp.append("{\"name\":\"arcl_save_state\",\"description\":\"Common (arcl). Save the whole machine. slot is a name ([A-Za-z0-9_-], 1-64 chars) stored as <slot>.x68s in the server state folder (--arcl-state-dir, default arcl-state beside the executable); it survives the process and the same name is overwritten. Or give path (a host file) instead of slot. Reply: slot and path. The old integer slots 0-9 are read as the names \\\"0\\\"..\\\"9\\\"; with no argument the name is \\\"0\\\".\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"slot\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z0-9_-]{1,64}$\"},\"path\":{\"type\":\"string\"}}}}");
+    resp.append("{\"name\":\"arcl_save_state\",\"description\":\"Common (arcl). Save the whole machine. slot is a name ([A-Za-z0-9_-], 1-64 chars) stored as <slot>.x68s in the server state folder (--arcl-state-dir, default arcl-state beside the executable); it survives the process and the same name is overwritten. Or give path (a host file inside an --arcl-allow-root folder) instead of slot. Reply: slot and path. The old integer slots 0-9 are read as the names \\\"0\\\"..\\\"9\\\"; with no argument the name is \\\"0\\\".\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"slot\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z0-9_-]{1,64}$\"},\"path\":{\"type\":\"string\"}}}}");
     if !first { resp.append(","); }
     first = false;
     resp.append("{\"name\":\"arcl_load_state\",\"description\":\"Common (arcl). Restore a state saved by arcl_save_state: slot (a name) or path, as there. Reply: slot and path. A missing slot is not_found.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"slot\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z0-9_-]{1,64}$\"},\"path\":{\"type\":\"string\"}}}}");
     if (g_mcp_layers & MCP_LAYER_L0) != 0 {
         if !first { resp.append(","); }
         first = false;
-        resp.append("{\"name\":\"arcl_screenshot\",\"description\":\"Common (arcl). The current frame as an MCP image block (PNG; inline, default true; inline false leaves it out), optionally cropped to x/y/w/h, scaled by an integer factor (nearest neighbour), with magenta gridlines every grid source dots (needs scale>=2); path also writes a file (PNG if it ends in .png, otherwise BMP). Payload: source_width source_height x y w h scale width height (+path). Works right after arcl_load_state. Does not advance the machine.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"integer\",\"minimum\":0},\"y\":{\"type\":\"integer\",\"minimum\":0},\"w\":{\"type\":\"integer\",\"minimum\":1},\"h\":{\"type\":\"integer\",\"minimum\":1},\"scale\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":16},\"grid\":{\"type\":\"integer\",\"minimum\":0},\"path\":{\"type\":\"string\"},\"inline\":{\"type\":\"boolean\"}}}}");
+        resp.append("{\"name\":\"arcl_screenshot\",\"description\":\"Common (arcl). The current frame as an MCP image block (PNG; inline, default true; inline false leaves it out), optionally cropped to x/y/w/h, scaled by an integer factor (nearest neighbour), with magenta gridlines every grid source dots (needs scale>=2); path also writes a file inside an --arcl-allow-root folder (PNG if it ends in .png, otherwise BMP). Payload: source_width source_height x y w h scale width height (+path). Works right after arcl_load_state. Does not advance the machine.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"integer\",\"minimum\":0},\"y\":{\"type\":\"integer\",\"minimum\":0},\"w\":{\"type\":\"integer\",\"minimum\":1},\"h\":{\"type\":\"integer\",\"minimum\":1},\"scale\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":16},\"grid\":{\"type\":\"integer\",\"minimum\":0},\"path\":{\"type\":\"string\"},\"inline\":{\"type\":\"boolean\"}}}}");
         if !first { resp.append(","); }
         first = false;
         resp.append("{\"name\":\"arcl_key\",\"description\":\"Common (arcl). Press, release or tap one keyboard key. Key names are case-insensitive and replies use lower case: a-z 0-9 return(enter) space escape(esc) backspace(bs) tab shift ctrl up down left right home insert(ins) delete(del) f1-f10, and the X68000 keys kana xf1-xf5 undo help rollup rolldown clr opt1 opt2 romaji code caps hiragana zenkaku break copy. tap holds the key for exactly frames frames (default 1), then releases it; frames_used == frames.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\"},\"action\":{\"type\":\"string\",\"enum\":[\"press\",\"release\",\"tap\"]},\"frames\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":3600}},\"required\":[\"key\",\"action\"]}}");
@@ -1599,7 +1640,7 @@ fn tools_list(id_buf: const u8[:]) {
         resp.append("{\"name\":\"arcl_input_macro\",\"description\":\"Common (arcl). Run up to 16 steps in order, each {\\\"tool\\\": \\\"arcl_key\\\", \\\"args\\\": {...}} with args as the single tool takes them. Step tools: arcl_key arcl_type arcl_mouse arcl_joypad arcl_clear_input arcl_run arcl_screenshot arcl_console_read arcl_input_state. At most 10000 frames in all. Every step is checked before any runs. Reply: steps_completed, frames_used (total), results (each step reply); on failure also failed_step (0-based) and error.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"steps\":{\"type\":\"array\",\"maxItems\":16,\"items\":{\"type\":\"object\",\"properties\":{\"tool\":{\"type\":\"string\"},\"args\":{\"type\":\"object\"}},\"required\":[\"tool\"]}}},\"required\":[\"steps\"]}}");
         if !first { resp.append(","); }
         first = false;
-        resp.append("{\"name\":\"arcl_audio_record\",\"description\":\"Common (arcl). Record the sound output (44100 Hz stereo s16) while advancing frames frames (1-3600). Reply: frames_used peak rms silent first_sound_sample (null when silent) rate samples, and path when path is given (WAV).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"frames\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":3600},\"path\":{\"type\":\"string\"}}}}");
+        resp.append("{\"name\":\"arcl_audio_record\",\"description\":\"Common (arcl). Record the sound output (44100 Hz stereo s16) while advancing frames frames (1-3600). Reply: frames_used peak rms silent first_sound_sample (null when silent) rate samples, and path when path is given (WAV, inside an --arcl-allow-root folder).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"frames\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":3600},\"path\":{\"type\":\"string\"}}}}");
     }
     if (g_mcp_layers & MCP_LAYER_L1) != 0 {
         if !first { resp.append(","); }
@@ -1607,13 +1648,13 @@ fn tools_list(id_buf: const u8[:]) {
         resp.append("{\"name\":\"arcl_console_read\",\"description\":\"Common (arcl). Read the visible text screen (TVRAM decoded with the CG ROM font). Reply: lines (one string per row), text (the rows joined by newlines), cols, rows.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}");
         if !first { resp.append(","); }
         first = false;
-        resp.append("{\"name\":\"arcl_mount\",\"description\":\"Common (arcl). Insert (path) or eject the floppy disk image in the second drive.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"insert\",\"eject\"]},\"path\":{\"type\":\"string\"}},\"required\":[\"action\"]}}");
+        resp.append("{\"name\":\"arcl_mount\",\"description\":\"Common (arcl). Insert (path, inside an --arcl-allow-root folder) or eject the floppy disk image in the second drive.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"insert\",\"eject\"]},\"path\":{\"type\":\"string\"}},\"required\":[\"action\"]}}");
         if !first { resp.append(","); }
         first = false;
         resp.append("{\"name\":\"arcl_command\",\"description\":\"Common (arcl). Type a command line, press Return and wait (up to 6000 frames) for the Human68k prompt to come back.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\"}},\"required\":[\"command\"]}}");
         if !first { resp.append(","); }
         first = false;
-        resp.append("{\"name\":\"arcl_host_dir\",\"description\":\"Common (arcl). List a host directory (no .. allowed).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}}");
+        resp.append("{\"name\":\"arcl_host_dir\",\"description\":\"Common (arcl). List a host directory inside an --arcl-allow-root folder (default: the working directory; no .. allowed).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}}");
     }
     if (g_mcp_layers & MCP_LAYER_L2) != 0 {
         if !first { resp.append(","); }
@@ -1740,7 +1781,9 @@ fn screenshot_into(emu: X68kEmulator&, args: const u8[:], obj: u8[>..]&, err: u8
     }
     let want_inline = extract_json_bool(args, "inline", true);
     var path_buf: u8[>..] = [];
-    let have_path = extract_json_str(args, "path", path_buf);
+    var asked: u8[>..] = [];
+    let have_path = extract_json_str(args, "path", asked);
+    if have_path && !resolve_path(asked, path_buf, err) { return false; }
 
     var px: u32[>..] = [];
     for oy in 0..oh {
@@ -1785,7 +1828,7 @@ fn tool_screenshot(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:]) {
     var err: u8[>..] = [];
     var images: u8[>..] = [];
     if !screenshot_into(emu, args, obj, err, images) {
-        let code = if find(err[..], "too large") >= 0 { "limit_exceeded" } else if find(err[..], "failed to write") >= 0 { "internal" } else { "bad_argument" };
+        let code = if find(err[..], "too large") >= 0 { "limit_exceeded" } else if find(err[..], "failed to write") >= 0 { "internal" } else { path_code(err) };
         write_err(emu, id_buf, code, err);
         return;
     }
@@ -1829,9 +1872,15 @@ fn tool_mount(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:]) {
         return;
     }
     if act_buf == "insert" {
-        var path_buf: u8[>..] = [];
-        if !extract_json_str(args, "path", path_buf) {
+        var asked: u8[>..] = [];
+        if !extract_json_str(args, "path", asked) {
             write_err(emu, id_buf, "bad_argument", "insert requires a string field 'path'");
+            return;
+        }
+        var path_buf: u8[>..] = [];
+        var err: u8[>..] = [];
+        if !resolve_path(asked, path_buf, err) {
+            write_err(emu, id_buf, path_code(err), err);
             return;
         }
         if !disk::fd_load(1, path_buf[..]) {
@@ -1860,19 +1909,25 @@ fn tool_mount(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:]) {
 }
 
 fn tool_host_dir(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:]) {
-    var path_buf: u8[>..] = [];
-    if !extract_json_str(args, "path", path_buf) {
+    var asked: u8[>..] = [];
+    if !extract_json_str(args, "path", asked) {
         write_err(emu, id_buf, "bad_argument", "missing required string field 'path'");
         return;
     }
     var bad = false;
     var pi = 0;
-    while pi + 1 < path_buf.len {
-        if path_buf[pi] == '.' && path_buf[pi + 1] == '.' { bad = true; }
+    while pi + 1 < asked.len {
+        if asked[pi] == '.' && asked[pi + 1] == '.' { bad = true; }
         pi += 1;
     }
     if bad {
         write_err(emu, id_buf, "path_denied", "path must not contain '..'");
+        return;
+    }
+    var path_buf: u8[>..] = [];
+    var err: u8[>..] = [];
+    if !resolve_path(asked, path_buf, err) {
+        write_err(emu, id_buf, path_code(err), err);
         return;
     }
     var listed: u8[8192] = [0; 8192];
@@ -1906,8 +1961,14 @@ fn audio_record_frames(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:
         write_err(emu, id_buf, "busy", "a start/stop recording is running; stop it first");
         return;
     }
+    var asked: u8[>..] = [];
     var path_buf: u8[>..] = [];
-    extract_json_str(args, "path", path_buf);
+    var err: u8[>..] = [];
+    extract_json_str(args, "path", asked);
+    if asked.len > 0 && !resolve_path(asked, path_buf, err) {
+        write_err(emu, id_buf, path_code(err), err);
+        return;
+    }
     output::capture_start();
     let used = session::run(emu, frames, false);
     let ok, samples, trunc, peak, silent = output::capture_stop(path_buf[..]);
@@ -1962,8 +2023,15 @@ fn tool_audio_record(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:])
         return;
     }
     if act == "stop" {
+        var asked: u8[>..] = [];
         var path_buf: u8[>..] = [];
-        extract_json_str(args, "path", path_buf); // 無ければ空のまま。ファイルは書かずに結果だけ返す
+        var err: u8[>..] = [];
+        extract_json_str(args, "path", asked);
+        if asked.len > 0 && !resolve_path(asked, path_buf, err) { // 録音は続けたまま。正しい path で止め直せる
+            write_err(emu, id_buf, path_code(err), err);
+            return;
+        }
+        // 無ければ空のまま。ファイルは書かずに結果だけ返す
         let ok, frames, trunc, peak, silent = output::capture_stop(path_buf[..]);
         if !ok {
             write_err(emu, id_buf, "internal", "failed to write WAV to path");
@@ -2369,8 +2437,9 @@ fn ahead_job(v: const u8[:], frames: i64, job: AheadJob&, path: u8[>..]&, err: u
             job.buttons |= mask;
         }
     }
-    extract_json_str(v, "path", path);
-    return true;
+    var asked: u8[>..] = [];
+    extract_json_str(v, "path", asked);
+    return asked.len == 0 || resolve_path(asked, path, err);
 }
 
 // 機械の写しを別スレッドで先へ進め、本体はそのままにして結果を返す。variants を渡すと、
@@ -2402,7 +2471,7 @@ fn tool_run_ahead(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:]) {
         var path: u8[>..] = [];
         var err: u8[>..] = [];
         if !ahead_job(v, frames, job, path, err) {
-            write_err(emu, id_buf, "bad_argument", err);
+            write_err(emu, id_buf, path_code(err), err);
             return;
         }
         if path.len > 520 {

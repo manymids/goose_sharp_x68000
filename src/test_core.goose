@@ -1037,6 +1037,19 @@ fn test_launch_args() {
     o = LaunchOptions {};
     check("args: --arcl-state-dir must not be empty", launch::parse(["--arcl-state-dir", ""], o) == "--arcl-state-dir: the path is empty\n");
     o = LaunchOptions {};
+    check("args: --arcl-allow-root can be repeated", launch::parse(["--mcp", "--arcl-allow-root", "a", "--arcl-allow-root", "b"], o) == "" && o.allow_roots.len == 2 && o.allow_roots[1] == "b");
+    o = LaunchOptions {};
+    check("args: --arcl-allow-root must not be empty", launch::parse(["--arcl-allow-root", ""], o) == "--arcl-allow-root: the path is empty\n");
+    // 既定では作業フォルダの中だけ
+    var in_root: u8[>..] = [];
+    var root_err: u8[>..] = [];
+    check("paths: a relative path stays in the working directory", mcp::resolve_path("shot.png", in_root, root_err) && in_root.len > 8 && root_err.len == 0);
+    in_root.clear();
+    check("paths: .. cannot leave it", !mcp::resolve_path("../shot.png", in_root, root_err) && in_root.len == 0 && mcp::path_code(root_err) == "path_denied");
+    root_err.clear();
+    check("paths: nor can an absolute path", !mcp::resolve_path("/shot.png", in_root, root_err) && mcp::path_code(root_err) == "path_denied");
+    check("paths: a missing folder is no root", !mcp::add_allow_root("no-such-folder-for-arcl"));
+    o = LaunchOptions {};
     check("args: --help skips the other checks", launch::parse(["--no-window", "--help"], o) == "" && o.help);
 
     o = LaunchOptions {};
