@@ -7,6 +7,8 @@ import .m30_cpu;
 import .m30_ops;
 import .m30_tables;
 import .m30_mmu;
+import .m60_ops;
+import .m60_tables;
 
 var g_bus = M68kMMU {};
 var g_c = Cpu30 {};
@@ -42,9 +44,10 @@ fn parse_line(line: const u8[:], v: u32[>..]&) {
 fn main() {
     m30::init_tables();
     var m40 = false;
-    for a in args() { if a == "--m40" { m40 = true; } }
-    m30::select_cpu(m40);
-    let X: i64 = if m40 { 34 } else { 0 };
+    var m60 = false;
+    for a in args() { if a == "--m40" { m40 = true; } if a == "--m60" { m40 = true; m60 = true; } }
+    m30::select_model(if m60 { 2 } else if m40 { 1 } else { 0 });
+    let X: i64 = if m60 { 36 } else if m40 { 34 } else { 0 };
     var input: u8[>..] = [];
     read_stdin(input);
     var out: u8[>..] = [];
@@ -78,11 +81,12 @@ fn main() {
         m30::set_sr_nosp(c, v[19]);
         m30::set_usp(c, v[16]);
         m30::set_isp(c, v[17]);
-        m30::set_msp(c, v[18]);
+        // 68060 に MSP はない。照合プログラム (Musashi) は S と M が立っていると MSP の値を A7 に書く。
+        if m60 && (c.sr & 0x3000) == 0x3000 { c.a[7] = v[18]; } else { m30::set_msp(c, v[18]); }
         c.pc = pc;
         let p .= m30::g_pm;
         p.tc = v[28]; p.crp_limit = v[29]; p.crp_aptr = v[30]; p.srp_limit = v[31]; p.srp_aptr = v[32];
-        p.tt0 = v[33]; p.tt1 = v[34]; p.mmusr = v[35]; p.enabled = v[36] != 0;
+        p.tt0 = v[33]; p.tt1 = v[34]; p.mmusr = v[35]; p.enabled = v[36] != 0 && !m60;   // 68060 に 68030 の PMMU はない
         c.vbr = v[21]; c.sfc = v[22] & 7; c.dfc = v[23] & 7; c.cacr = v[24]; c.caar = v[25];
         if m40 {
             p.urp = v[37]; p.srp40 = v[38]; p.itt0 = v[39]; p.itt1 = v[40]; p.dtt0 = v[41]; p.dtt1 = v[42]; p.mmusr40 = v[43];
@@ -93,6 +97,11 @@ fn main() {
                 c.fp_lo[k] = ((v[48 + 3 * k] as u64) << 32) | v[49 + 3 * k];
             }
         }
+        if m60 {
+            m30::g_s60 = m30::State60 {};
+            m30::g_s60.pcr = m30::pcr_write(m30::PCR_RESET, v[71]);
+            m30::g_s60.buscr = v[72] & 0xA0000000;
+        }
         // Musashi の m68k_execute(1) と同じ: 割り込みを見てから、使ったサイクルが 1 を超えるまで命令を続ける。
         // 割り込みは受け付けた時点で取り下げる (試験の照合プログラムの int ack と同じ)。
         var rem: i32 = 1;
@@ -101,7 +110,7 @@ fn main() {
             rem -= m30::interrupt(c, m, irq, if vec == 0 { 24 + irq } else { vec });
             pending = false;
         }
-        while true {
+        while !m60 {
             m30::g_ea_fatal = false;
             rem -= m30::step(c, m);
             // Musashi は命令を打ち切った (longjmp) あと、残りのサイクルに関係なくもう 1 命令進める
@@ -118,12 +127,16 @@ fn main() {
             }
             if rem <= 0 { break; }
         }
+        // 68060: 割り込みは命令の前にだけ見る。受け付けたらそれで終わり、バスの失敗のあとも続けない。
+        if m60 && !(irq != 0 && !pending) {
+            rem -= m30::step(c, m);
+        }
         let cyc = 1 - rem;
         for k in 8 { hex(c.d[k], out); out.push(32); }
         for k in 8 { hex(c.a[k], out); out.push(32); }
         hex(m30::usp(c), out); out.push(32);
         hex(m30::isp(c), out); out.push(32);
-        hex(m30::msp(c), out); out.push(32);
+        hex(if m60 && (c.sr & 0x3000) == 0x3000 { c.a[7] } else { m30::msp(c) }, out); out.push(32);
         hex(c.sr, out); out.push(32);
         hex(c.pc, out); out.push(32);
         hex(c.vbr, out); out.push(32);
@@ -144,6 +157,7 @@ fn main() {
                 out.push(32); hex((c.fp_lo[k] & 0xFFFFFFFF) as! u32, out);
             }
         }
+        if m60 { out.push(32); hex(m30::g_s60.pcr, out); out.push(32); hex(m30::g_s60.buscr, out); }
         // 書いた番地を小さい順に
         var addrs: u32[>..] = [];
         for k in m.nw { addrs.push(m.worder[k]); }

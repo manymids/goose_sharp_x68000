@@ -6,8 +6,10 @@ FILT = (int(sys.argv[3], 16), int(sys.argv[4], 16)) if len(sys.argv) > 4 else No
 ORACLE = os.environ.get('ORACLE', 'tools/m30/oracle/out/m30')
 GOOSE = os.environ.get('G30', 'tools/m30/out/t30')
 names = [l.split()[1] for l in open(os.environ.get('OPMAP', os.path.join(os.path.dirname(ORACLE), 'opmap.txt')))]
-M40 = os.environ.get('M40') == '1'   # 68040 (照合プログラムは -DM40、Goose は --m40)
-EXCLUDE = set() if os.environ.get('FPU') == '1' or not M40 else {'040fpu0_32', '040fpu1_32'}
+M60 = os.environ.get('M60') == '1'   # 68060 (照合プログラムは windows_x68k_mcp の Musashi を -DM60、Goose は --m60)
+M40 = os.environ.get('M40') == '1' or M60   # 68040 (照合プログラムは -DM40、Goose は --m40)
+X = 36 if M60 else 34 if M40 else 0
+EXCLUDE = set() if os.environ.get('FPU') == '1' or not M40 or M60 else {'040fpu0_32', '040fpu1_32'}
 ops = [i for i in range(65536) if names[i] not in EXCLUDE and (FILT is None or (i & FILT[0]) == FILT[1])]
 r = random.Random(SEED)
 def rv():
@@ -54,6 +56,7 @@ def m40_state():
     fpcr = r.getrandbits(32) & (0x0000FFF0 if r.random() < 0.5 else 0xFFFFFFFF)
     v = [r.getrandbits(32), r.getrandbits(32), tt40(), tt40(), tt40(), tt40(), r.getrandbits(32), fpcr, r.getrandbits(32), r.getrandbits(32)]
     for _ in range(8): v += fx80()
+    if M60: v += [r.getrandbits(32), r.getrandbits(32)]   # PCR, BUSCR
     return v
 tests = []
 for i in range(N):
@@ -62,7 +65,8 @@ for i in range(N):
     st += [r.getrandbits(32) & ~1 for _ in range(3)]
     sr = r.getrandbits(16) & 0xF71F
     if r.random() < 0.5: sr |= 0x2000
-    sr &= 0x3FFF  # トレースはどちらも扱わない
+    if M60 and r.random() < float(os.environ.get('TRACE', '0')): sr |= 0x8000   # 68060 は T1 のトレースを扱う
+    else: sr &= 0x3FFF  # トレースはどちらも扱わない
     pc = r.getrandbits(32) & ~1
     if r.random() < float(os.environ.get('ODD', '0.01')): pc |= 1
     st += [sr, pc, r.getrandbits(32) & ~3, r.getrandbits(3), r.getrandbits(3), r.getrandbits(32), r.getrandbits(32)]
@@ -70,7 +74,7 @@ for i in range(N):
     if os.environ.get('MODE') == 'rte':
         # スタックをコードの直後に置き、フォーマットを選んだ RTE のフレームを読ませる
         code = [0x4E73] + [r.getrandbits(16) for _ in range(60)]
-        fmt = r.choice([0, 0, 1, 2, 10, 11, r.getrandbits(4)])
+        fmt = r.choice([0, 0, 1, 2, 3, 4, r.getrandbits(4)] if M60 else [0, 0, 1, 2, 10, 11, r.getrandbits(4)])
         code[1] = r.getrandbits(16) & 0xF71F
         code[4] = (fmt << 12) | (r.getrandbits(12) & 0xFFC)
         if fmt == 1:
@@ -111,11 +115,13 @@ a = run(ORACLE, tests)
 keep = [i for i in range(len(tests)) if a[i] is not None]
 hang = len(tests) - len(keep)
 tests = [tests[i] for i in keep]; a = [a[i] for i in keep]
-b = run(GOOSE, tests, ['--m40'] if M40 else [])
+b = run(GOOSE, tests, ['--m60'] if M60 else ['--m40'] if M40 else [])
 b = [x if x is not None else 'HANG' for x in b]
 FIELDS = ['d0','d1','d2','d3','d4','d5','d6','d7','a0','a1','a2','a3','a4','a5','a6','a7','usp','isp','msp','sr','pc','vbr','sfc','dfc','cacr','caar','cyc','nw','tc','crpl','crpa','srpl','srpa','tt0','tt1','mmusr','pmmu']
 if M40:
     FIELDS += ['urp','srp','itt0','itt1','dtt0','dtt1','mmusr40','fpcr','fpsr','fpiar'] + ['fp%d%s' % (i, x) for i in range(8) for x in ('e', 'h', 'l')]
+if M60:
+    FIELDS += ['pcr', 'buscr']
 bad = {}
 # 既知の違い: X68030 の 68030 は XEiJ に合わせて MC68EC030 (FPU なし、PMMU なし) にしたので、F ラインの命令
 # (FPU とほかのコプロセッサは F ライン例外、PMOVE は MMU のレジスタを持たない) は arcl の Musashi と合わない。
@@ -123,10 +129,18 @@ known = {}
 def known_difference(op):
     if M40 or (op & 0xF000) != 0xF000: return None
     return 'F-line, no FPU (XEiJ)' if ((op >> 9) & 7) != 0 else 'PMOVE, 68EC030 (XEiJ)'
+def no_msp(line):
+    # 68060 に MSP はない。照合プログラムの MSP は前の試験の残り (Musashi の sp[6]) なので比べない。
+    f = line.split()
+    if len(f) > 18: f[18] = '-'
+    return ' '.join(f)
+if M60:
+    a = [x if x in (None, 'skip') else no_msp(x) for x in a]
+    b = [no_msp(x) for x in b]
 for i, t in enumerate(tests):
     if a[i] == b[i]: continue
     if a[i] == 'skip': continue
-    op = int(t.split()[38 + (34 if M40 else 0)], 16)
+    op = int(t.split()[38 + X], 16)
     why = known_difference(op)
     if why:
         known[why] = known.get(why, 0) + 1

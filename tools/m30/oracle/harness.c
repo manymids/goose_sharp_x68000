@@ -1,5 +1,7 @@
-/* Musashi 68030 / 68040 single-step oracle: one test per input line.
- * Built with -DM40 the CPU is a 68040 and each line carries the 040 MMU and FPU registers too. */
+/* Musashi 68030 / 68040 / 68060 single-step oracle: one test per input line.
+ * Built with -DM40 the CPU is a 68040 and each line carries the 040 MMU and FPU registers too.
+ * Built with -DM60 (windows_x68k_mcp's Musashi with M68K_EMULATE_060, see build60.sh) the CPU is the
+ * normal 68060 (no FPU, no MMU) and each line also carries PCR and BUSCR after the 040 registers. */
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
@@ -62,7 +64,9 @@ static int cmpu(const void *x, const void *y) { uint32_t a = *(const uint32_t *)
 int main(void) {
     static char line[1 << 16];
     m68k_init();
-#ifdef M40
+#ifdef M60
+    m68k_set_cpu_type(M68K_CPU_TYPE_68060);
+#elif defined(M40)
     m68k_set_cpu_type(M68K_CPU_TYPE_68040);
 #else
     m68k_set_cpu_type(M68K_CPU_TYPE_68030);
@@ -73,7 +77,9 @@ int main(void) {
         if (n < 38) continue;
         memset(cu, 0, sizeof cu); memset(wu, 0, sizeof wu); nw = 0;
         seed = v[0];
-#ifdef M40
+#ifdef M60
+        const int X = 36;
+#elif defined(M40)
         const int X = 34; /* 040: URP SRP ITT0 ITT1 DTT0 DTT1 MMUSR FPCR FPSR FPIAR, FP0-7 (exp hi lo) */
 #else
         const int X = 0;
@@ -103,13 +109,19 @@ int main(void) {
         m68ki_cpu.mmu_tc = v[28]; m68ki_cpu.mmu_crp_limit = v[29]; m68ki_cpu.mmu_crp_aptr = v[30];
         m68ki_cpu.mmu_srp_limit = v[31]; m68ki_cpu.mmu_srp_aptr = v[32]; m68ki_cpu.mmu030_tt0 = v[33];
         m68ki_cpu.mmu030_tt1 = v[34]; m68ki_cpu.mmu_sr = v[35]; m68ki_cpu.pmmu_enabled = v[36] != 0;
-#ifdef M40
+#ifdef M60
+        m68ki_cpu.pmmu_enabled = 0; /* 68060 has no 68030-style PMMU (HAS_PMMU = 0) */
+#endif
+#if defined(M40) || defined(M60)
         m68ki_cpu.mmu_urp_aptr = v[37]; m68ki_cpu.mmu_srp040_aptr = v[38]; m68ki_cpu.mmu_itt0 = v[39]; m68ki_cpu.mmu_itt1 = v[40];
         m68ki_cpu.mmu_dtt0 = v[41]; m68ki_cpu.mmu_dtt1 = v[42]; m68ki_cpu.mmu_sr_040 = v[43];
         m68ki_cpu.fpcr = v[44]; m68ki_cpu.fpsr = v[45]; m68ki_cpu.fpiar = v[46];
         /* softfloat の丸めの向きは大域の変数。試験ごとに FPCR から決める (Musashi は FMOVE で FPCR を書いたときだけ変える) */
         float_rounding_mode = (v[44] >> 4) & 3;
         for (int i = 0; i < 8; i++) { m68ki_cpu.fpr[i].high = (uint16_t)v[47 + 3 * i]; m68ki_cpu.fpr[i].low = ((uint64_t)v[48 + 3 * i] << 32) | v[49 + 3 * i]; }
+#endif
+#ifdef M60
+        m68k_set_reg(M68K_REG_PCR, v[71]); m68k_set_reg(M68K_REG_BUSCR, v[72]);
 #endif
         m68k_set_irq(irq);
         m68ki_cpu.ir = 0; /* 前の試験の IR を持ち越さない (命令の読み込みが失敗したときのフレームに出る) */
@@ -123,10 +135,13 @@ int main(void) {
                m68k_get_reg(NULL, M68K_REG_CACR), m68k_get_reg(NULL, M68K_REG_CAAR), cyc, nw);
         printf(" %x %x %x %x %x %x %x %x %d", m68ki_cpu.mmu_tc, m68ki_cpu.mmu_crp_limit, m68ki_cpu.mmu_crp_aptr, m68ki_cpu.mmu_srp_limit,
                m68ki_cpu.mmu_srp_aptr, m68ki_cpu.mmu030_tt0, m68ki_cpu.mmu030_tt1, m68ki_cpu.mmu_sr & 0xffff, m68ki_cpu.pmmu_enabled ? 1 : 0);
-#ifdef M40
+#if defined(M40) || defined(M60)
         printf(" %x %x %x %x %x %x %x %x %x %x", m68ki_cpu.mmu_urp_aptr, m68ki_cpu.mmu_srp040_aptr, m68ki_cpu.mmu_itt0, m68ki_cpu.mmu_itt1,
                m68ki_cpu.mmu_dtt0, m68ki_cpu.mmu_dtt1, m68ki_cpu.mmu_sr_040, m68ki_cpu.fpcr, m68ki_cpu.fpsr, m68ki_cpu.fpiar);
         for (int i = 0; i < 8; i++) printf(" %x %x %x", m68ki_cpu.fpr[i].high & 0xffff, (uint32_t)(m68ki_cpu.fpr[i].low >> 32), (uint32_t)m68ki_cpu.fpr[i].low);
+#endif
+#ifdef M60
+        printf(" %x %x", m68ki_cpu.pcr, m68ki_cpu.buscr);
 #endif
         qsort(worder, nw, sizeof worder[0], cmpu);
         for (int i = 0; i < nw; i++) printf(" %x:%x", worder[i], wv[find(wk, wu, worder[i])]);

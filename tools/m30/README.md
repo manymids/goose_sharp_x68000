@@ -1,4 +1,4 @@
-# 68030 / 68040 コアの照合道具
+# 68030 / 68040 / 68060 コアの照合道具
 
 `src/m30_*.goose`（MC68030 と MC68040 の整数部と MMU）と `src/m40_fpu.goose`（68040 の FPU）を、arcl_windows_x68k が X68030 に使う Musashi と 1 命令ずつ比べるための道具です。エミュレータの実行には要りません。
 
@@ -61,3 +61,29 @@ X68030 の正本を XEiJ にしたので、次の点は arcl の Musashi と合�
 1. **FPU なし:** FPU（cpid 1）とほかのコプロセッサ（cpid 2-7）の命令は F ライン例外です（Musashi と arcl は FPU の命令を読み飛ばします）。上の「F ライン（cpid 1）は … 吸収します」は今は当てはまりません。
 2. **MC68EC030:** PMOVE で MMU のレジスタに書いても変わらず、読むと 0 です。番地は変換しません（Musashi は PMMU を持ちます）。`MMU` の環境変数で PMMU を有効にした試験は、goose では変換が起きません。
 3. **I/O のバスエラー:** エミュレータ本体のバス（`src/m30_bus.goose`）は、応答しない I/O の番地をバスエラーにします（ブランチ fix/m30-io-bus-error）。照合プログラムの試験用のバスは別のもので、この違いは試験に出ません。
+
+## 68060（2027-01-02）
+
+`--cpu 68060` のコア（`src/m60_ops.goose`、`src/m60_tables.goose`）は、windows_x68k_mcp（px68k 系）の Musashi 4.60 を 68060 へ広げたもの（`M68K_EMULATE_060=1`）と比べています。比べる相手は普通の 68060（FPU なし、MMU なし）で、060turbo の設定（MMU、FPU、ローカルメモリ）は対象外です。
+
+```sh
+MCP=/path/to/windows_x68k_mcp sh tools/m30/oracle/build60.sh      # tools/m30/oracle/out60/ に m60, m40, m30, opmap30.txt, opmap60.txt, cyc040.bin, cyc060.bin
+python3 tools/m30/gen_m60_tables.py tools/m30/oracle/out60/opmap30.txt tools/m30/oracle/out60/opmap60.txt tools/m30/oracle/out60/cyc040.bin tools/m30/oracle/out60/cyc060.bin > src/m60_tables.goose
+sh tools/m30/build_harness.sh
+M60=1 ORACLE=tools/m30/oracle/out60/m60 OPMAP=tools/m30/oracle/out60/opmap60.txt python3 tools/m30/t_m30.py 50000 1
+```
+
+`M60=1` は 68060（`M40=1` を含み、PCR と BUSCR も比べる）。`TRACE`（T1 を立てる割合、68060 だけ）、`MODE=rte` は 68060 ではフォーマット 0/1/2/3/4 と不正なフォーマットを混ぜます。
+
+結果: 乱数の試験で約 40 万命令（割り込み、失敗の窓、奇数 PC、トレース、RTE を混ぜたもの、命令のマスクで F ライン・MOVEP・CAS/CAS2・CHK2・MOVEM・MOVEC・STOP・CHK・HALT/PULSE を狙ったものを含む）、差 0。トレースと CHK を壊した版では差が千件以上出るので、試験が効いていることも見ています。68030 と 68040 は、この変更の前の Goose のコアと約 20 万命令ずつ比べて差 0 です（windows_x68k_mcp の Musashi は 68030 が arcl 版から少し変わっているので、68030 の照合は従来どおり arcl の Musashi で行います）。
+
+比べない所: 68060 の MSP（Musashi は使わない古い値を返すので、68060 では比べません）。
+
+68060 で Musashi に合わせた主な点:
+
+- 68060 にない命令（MOVEP、CAS2、CHK2/CMP2、64 ビットの MULx.L/DIVx.L、番地が揃っていない CAS）はベクタ 61、フォーマット 0。CAS は読んでから例外です。
+- FPU がないので、FPU の命令は実効アドレスを計算してベクタ 11、フォーマット 4（PC、実効アドレス、FPIAR）。
+- MOVEC は番号を調べてから特権を調べ、68060 のレジスタごとに書けるビットを絞ります。PCR は ID とリビジョンが変わらず、bit 1 と bit 0 と bit 6 だけ書けます。
+- RTE はフォーマット 0/1/2/3/4 を受け、それ以外はフォーマットエラー。奇数の PC はフォーマット 2 のアドレスエラー。
+- SR に M と T0 はなく、トレースは T1（ベクタ 9、フォーマット 2）。例外のあと最初の命令を動かすまで割り込みを待たせます。
+- サイクル数は Musashi の 68060 の表（68040 の表の 0 を 4 にしたもの）で、実機とは合いません。
