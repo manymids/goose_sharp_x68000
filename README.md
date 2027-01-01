@@ -273,7 +273,7 @@ stdio対応のMCPクライアントから、次のように起動します。初
 
 - **応答。** 成功は `content` に画像ブロック（あれば）とペイロードの JSON のテキスト 1 つ、`structuredContent` に同じペイロード。ツールの失敗は `isError: true` と `{"error": {"code", "message"}, ...}`。code は `bad_argument` `unknown_key` `layer_disabled` `limit_exceeded` `unsupported` `not_found` `path_denied` `busy` `internal`。エラーも含めてすべての応答に `machine`（`"x68k"`）`frame` `state` `running` が付きます。
 - **プロトコルの誤り。** 知らないツール、レイヤーを有効にしていないツール、型の違う引数（`"frames": "3"` など）は JSON-RPC の `-32602`。JSON として読めない行には `id: null` の `-32700` を返し、次の行からまた普通に答えます。
-- **番地。** JSON の整数か、`0x` / `$` / 末尾 `h` の付いた 16 進の文字列（`"0x2000"`、`"$2000"`、`"2000h"`）。`"2000"` のような何も付かない文字列は `bad_argument` です（以前は 10 進、a〜f を含めば 16 進と読んでいました）。出力は `"0x"` と小文字の 16 進。バイト列は `arcl_read_mem` も `arcl_write_mem` も `data`（小文字の 16 進。書き込みでは `data_hex` も可）。
+- **番地。** JSON の整数か、`0x` / `$` / 末尾 `h` の付いた 16 進の文字列（`"0x2000"`、`"$2000"`、`"2000h"`）。`"2000"` のような何も付かない文字列は `bad_argument` です（以前は 10 進、a〜f を含めば 16 進と読んでいました）。出力は `"0x"` と小文字の 16 進。バイト列は `arcl_read_mem` も `arcl_write_mem` も `data`（小文字の 16 進。書き込みでは `data_hex` も可）。レジスタの値（`arcl_registers`、`arcl_step`、`arcl_stack`、`x68k_run_ahead` の `results`）も同じ `"0x…"` の小文字 16 進の文字列で、`arcl_write_registers` には番地と同じく整数か 16 進の文字列を渡します。
 - **保存。** `slot` は名前（`[A-Za-z0-9_-]`、1〜64 文字）で、ステートのフォルダ（`--arcl-state-dir DIR`。既定は実行ファイルの隣の `arcl-state`）に `<slot>.x68s` として残り、終了後も使えます。同じ名前は上書きします。`slot` の代わりに `path` も渡せます。応答は `slot` と `path`。以前の整数のスロット 0〜9 は名前 `"0"`〜`"9"` として受け（これもファイルになります）、引数が無ければ名前は `"0"` です。
 - **入力。** キーとボタンの名前は大文字小文字を区別せず、応答は小文字です（`enter` → `return`、`esc` → `escape`、`del` → `delete`、`ins` → `insert`、`bs` → `backspace`）。`arcl_key`・`arcl_joypad`・`arcl_mouse` の `tap` は `frames` ちょうど進めます。`arcl_mouse` に `action: tap` があり、`arcl_type` は `typed` と `dropped` を返します（キーの無い文字は飛ばします）。
 - **`arcl_input_macro`。** ステップは `{"tool": "arcl_key", "args": {...}}`（以前の `{"op": "key", ...}` も使えます）。先に全ステップを調べてから実行し、応答は `steps_completed`、`frames_used`、`results`（各ステップの応答）、失敗したときは `failed_step` と `error`。
@@ -297,7 +297,7 @@ stdio対応のMCPクライアントから、次のように起動します。初
 
 ### `arcl_run` と `arcl_breakpoint`
 
-`arcl_run` は `frames`（既定1）のほかに、`arcl_windows_x68k` と同じ `until_break`（L2）と `text_match`（L1）を受け付けます。`until_break: true` ならブレークポイントに当たったところで、`text_match` なら呼んだ後にその文字列がコンソールに新しく出たところで止まり（呼ぶ前から画面にある文字は数えません）、`stop_reason` が `breakpoint` または `text_match`（その行を `matched_line` に）になります。`breakpoint` のときは当たったものを `break` に入れます（`id` `type` `pc` `address` `size` `value` `is_write` と一文の `description`。読み書きでは `address` / `size` / `value` はアクセス全体、`hit_address` は監視範囲に入った最初のバイト。同じものを以前の名前 `breakpoint` にも入れます）。`until_break` がなければブレークポイントでは止まりません（`arcl_resume` や GUI でも止まりません）。
+`arcl_run` は `frames`（既定1）のほかに、`arcl_windows_x68k` と同じ `until_break`（L2）と `text_match`（L1）を受け付けます。`until_break: true` ならブレークポイントに当たったところで、`text_match` なら呼んだ後にその文字列がコンソールに新しく出たところで止まり（呼ぶ前から画面にある文字は数えません）、`stop_reason` が `breakpoint` または `text_match`（その行を `matched_line` に）になります。`breakpoint` のときは当たったものを `break` に入れます（`id` `type` `pc` `address` `size` `value` `is_write` と一文の `description`。読み書きでは `address` / `size` / `value` はアクセス全体、`hit_address` は監視範囲に入った最初のバイト。同じものを以前の名前 `breakpoint` にも入れます）。`until_break` がなければ `arcl_run` はブレークポイントでは止まりません。`arcl_resume` の自由実行は、ブレークポイントやウォッチポイントに当たるとデバッガと同じく止まり（`state` は `"paused"`）、次に時間を進めるまで `arcl_status` と `arcl_pause` の応答に同じ形の `break` が入ります。MCP を使わない GUI の実行はブレークポイントでは止まりません。
 
 `arcl_breakpoint` は最大8個のブレークポイントとウォッチポイントを持ちます。
 
@@ -307,7 +307,7 @@ stdio対応のMCPクライアントから、次のように起動します。初
 | `remove` | `id` に `add` が返した番号（`bp_id` も可） |
 | `clear` / `list` | すべて消す / 一覧 |
 
-`exec` は範囲の番地の命令を実行する前に、`read` / `write` / `access` はその範囲に CPU か DMA が触れた命令の後に止まります（命令の読み込みは数えません）。`arcl_windows_x68k` はフレーム単位でしか止まれませんが、こちらは命令単位で止まり、フレームの途中で止まったときは次の `arcl_run` がその続きから進めます。`action` を省くと、この版の元の形として `address`（省けば PC）に `exec` を足します。`x68k_run_ahead` の写しは `until_break` なしでもブレークポイントで止まります。表はステートの保存・復元では変わりません。
+`exec` は範囲の番地の命令を実行する前に、`read` / `write` / `access` はその範囲に CPU か DMA が触れた命令の後に止まります（命令の読み込みは数えません）。`break` の `pc` は、読み書きではアクセスした命令の先頭の番地、`exec` では止めた番地（その命令はまだ実行していません）です。1 回の実行で記録するのは最初に当たった 1 件だけです。`arcl_windows_x68k` はフレーム単位でしか止まれませんが、こちらは命令単位で止まり、フレームの途中で止まったときは次の `arcl_run` がその続きから進めます。`action` を省くと、この版の元の形として `address`（省けば PC）に `exec` を足します。`x68k_run_ahead` の写しは `until_break` なしでもブレークポイントで止まります。表はステートの保存・復元では変わりません。
 
 ### `arcl_mouse`・`arcl_input_state`・`arcl_audio_record`
 
