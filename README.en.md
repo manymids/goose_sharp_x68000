@@ -243,7 +243,7 @@ Where the 68040 differs from arcl:
 - **Exceptions:** address errors use format 2. Bus errors use the 68040 form, as the reference does, not the real 68060's format 4.
 - **State:** PCR and BUSCR are a fourth record in saved states (the state version stays 16). A 68060 state does not load on another CPU.
 
-Checked with the X68030 ROMs: the 68030 disks of Salamander and SION II run. Human68k 3.02 and `060turbo.sys` have not been tried.
+Checked with the X68030 ROMs: two commercial software disks that run on the 68030 boot and run. Human68k 3.02 and `060turbo.sys` have not been tried.
 
 ## ARCL MCP
 
