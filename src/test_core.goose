@@ -1824,6 +1824,71 @@ fn test_m60() {
     m30::select_model(0);
 }
 
+// 68060 のサイクル数は MC68060 User's Manual (M68060UM/AD Rev. 1) の第 10 章の表の値 (命令 1 つずつ、
+// キャッシュは当たる、分岐キャッシュの予測なし)。
+fn m60_cyc(c: Cpu30&, sr: u32, words: u32[:]) -> u32 {
+    let m .= g_mmu;
+    for i in words.len { m30::bus_w16(m, 0x2000 + 2 * (i as! u32), words[i]); }
+    c.pc = 0x2000;
+    c.a[7] = 0x8000;
+    c.sr = sr;
+    return m30::step(c, m) as! u32;
+}
+
+fn test_m60_cycles() {
+    fresh();
+    let m .= g_mmu;
+    m30::bus_clear_fault(m);
+    m30::select_model(2);
+    var c = Cpu30 {};
+    m30::reset60(c);
+    for v in 64 { m30::bus_w32(m, (v as! u32) * 4, 0x4000); }
+    c.a[0] = 0x3000; c.a[1] = 0x3100; c.d[1] = 3;
+    check_eq("m60 cycles: NOP is 9 (table 10-24)", m60_cyc(c, 0x2700, [0x4E71]), 9);
+    check_eq("m60 cycles: MOVE.L D0,D1 is 1 (table 10-7)", m60_cyc(c, 0x2700, [0x2200]), 1);
+    c.a[0] = 0x3000; c.a[1] = 0x3100;
+    check_eq("m60 cycles: MOVE.L (A0),(A1) is 2", m60_cyc(c, 0x2700, [0x2290]), 2);
+    check_eq("m60 cycles: MOVE.L #imm,(d16,A1) is 2", m60_cyc(c, 0x2700, [0x237C, 0, 1, 8]), 2);
+    check_eq("m60 cycles: ADD.L D0,D1 is 1 (table 10-9)", m60_cyc(c, 0x2700, [0xD280]), 1);
+    check_eq("m60 cycles: MULU.W D0,D1 is 2", m60_cyc(c, 0x2700, [0xC2C0]), 2);
+    c.d[0] = 100; c.d[1] = 7;
+    check_eq("m60 cycles: DIVU.L D1,D0 is 38", m60_cyc(c, 0x2700, [0x4C41, 0x0000]), 38);
+    check_eq("m60 cycles: BNE.S not taken is 1 (table 10-17)", m60_cyc(c, 0x2704, [0x6604]), 1);
+    check_eq("m60 cycles: BNE.S forward taken is 7", m60_cyc(c, 0x2700, [0x6604]), 7);
+    check_eq("m60 cycles: BNE.S backward taken is 3", m60_cyc(c, 0x2700, [0x66FC]), 3);
+    c.d[0] = 2;
+    check_eq("m60 cycles: DBF looping is 3", m60_cyc(c, 0x2700, [0x51C8, 0xFFFE]), 3);
+    c.d[0] = 0;
+    check_eq("m60 cycles: DBF falling through is 7", m60_cyc(c, 0x2700, [0x51C8, 0xFFFE]), 7);
+    c.a[0] = 0x3000;
+    check_eq("m60 cycles: MOVEM.L (A0)+,D0-D3 is n = 4 (table 10-20)", m60_cyc(c, 0x2700, [0x4CD8, 0x000F]), 4);
+    c.a[0] = 0x3000;
+    check_eq("m60 cycles: MOVEM.L D0-D3,(d8,A0,D0.W) is 1 + n", m60_cyc(c, 0x2700, [0x48F0, 0x000F, 0x0000]), 5);
+    check_eq("m60 cycles: MOVEC D0,VBR is 12 (table 10-24)", m60_cyc(c, 0x2700, [0x4E7B, 0x0801]), 12);
+    check_eq("m60 cycles: MOVEC CACR,D0 is 14", m60_cyc(c, 0x2700, [0x4E7A, 0x0002]), 14);
+    m30::bus_w32(m, 0x8000, 0x2100);
+    check_eq("m60 cycles: RTS is 7 (table 10-19)", m60_cyc(c, 0x2700, [0x4E75]), 7);
+    c.a[0] = 0x3000; c.d[0] = 0;
+    check_eq("m60 cycles: LEA (d8,A0,D0.W),A1 is 1 (table 10-20)", m60_cyc(c, 0x2700, [0x43F0, 0x0000]), 1);
+    check_eq("m60 cycles: a full-format index adds 1 (table 10-5)", m60_cyc(c, 0x2700, [0x43F0, 0x0110]), 2);
+    check_eq("m60 cycles: memory indirect adds 3", m60_cyc(c, 0x2700, [0x43F0, 0x0111]), 4);
+    check_eq("m60 cycles: JSR (A0) is 5 (table 10-18)", m60_cyc(c, 0x2700, [0x4E90]), 5);
+    check_eq("m60 cycles: JMP (xxx).W is 3", m60_cyc(c, 0x2700, [0x4EF8, 0x2100]), 3);
+    check_eq("m60 cycles: ORI #x,SR is 5 (table 10-22)", m60_cyc(c, 0x2700, [0x007C, 0x0700]), 5);
+    check_eq("m60 cycles: MOVE #x,SR is 12", m60_cyc(c, 0x2700, [0x46FC, 0x2700]), 12);
+    check_eq("m60 cycles: BFEXTU D0{0:8},D1 is 6 (table 10-16)", m60_cyc(c, 0x2700, [0xE9C0, 0x1008]), 6);
+    c.a[0] = 0x3000;
+    check_eq("m60 cycles: BFEXTU over 5 bytes is 8", m60_cyc(c, 0x2700, [0xE9D0, 0x1100]), 8);
+    check_eq("m60 cycles: ILLEGAL takes 19 (table 10-26)", m60_cyc(c, 0x2700, [0x4AFC]), 19);
+    check_eq("m60 cycles: TRAP #0 takes 19", m60_cyc(c, 0x2700, [0x4E40]), 19);
+    c.a[1] = 0x3000;
+    check_eq("m60 cycles: an unimplemented integer instruction takes 19", m60_cyc(c, 0x2700, [0x0349, 0x0010]), 19);
+    c.d[2] = 100; c.d[3] = 50;
+    check_eq("m60 cycles: CHK out of range takes 20", m60_cyc(c, 0x2700, [0x4583]), 20);
+    check_eq("m60 cycles: RESET is 520 (table 10-24)", m60_cyc(c, 0x2700, [0x4E70]), 520);
+    m30::select_model(0);
+}
+
 // X68030 の 68030 は MC68EC030 で FPU なし (XEiJ の -copro0=0 と同じ): FPU とほかのコプロセッサの命令は
 // F ライン例外、PMOVE で MMU のレジスタに書いても変わらず、読むと 0。
 fn test_m30_ec030() {
@@ -2099,6 +2164,7 @@ fn main() {
     test_m30_bus();
     test_m40_fpu();
     test_m60();
+    test_m60_cycles();
     test_m30_ec030();
     test_spc030();
     test_ppu_line();

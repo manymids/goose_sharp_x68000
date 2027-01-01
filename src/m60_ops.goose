@@ -26,6 +26,8 @@ struct State60 {
     buscr: u32 = 0,
     exc_pend: i32 = 0,       // 例外の直後: 1 は入ったところ、2 は処理の最初の命令を実行中 (その間は割り込みを受けない)
     trace: bool = false,     // T1 のトレース: この命令が終わったらトレース例外
+    xc: i32 = 0,             // この命令で実行してから分かったサイクル数 (MC68060UM の表の注)。保存しない
+    exc_v: i32 = -1,         // この命令で例外を起こしたときのベクタ。保存しない
 }
 var g_s60 = State60 {};
 
@@ -66,16 +68,47 @@ fn step60(c: Cpu30&, m: M68kMMU&) -> i32 {
     for i in 3 { c.save_sp[i] = c.sp[i]; }
     if g_s60.exc_pend != 0 { g_s60.exc_pend = 2; }
     g_s60.trace = (c.sr & 0x8000) != 0;
+    g_s60.xc = 0;
+    g_s60.exc_v = -1;
     bus_begin(m, is_super(c));
     if (c.pc & 1) != 0 { return address_error(c, m); }
     let op: i32 = fetch16(c, m) as! i32;
     if !bus_fault(m) { c.ir = op; }
     dispatch60(c, m, op);
     if bus_fault(m) { return bus_fault_exception(c, m); }
-    var used = c.cyc + op_cycles(op);
+    // サイクル数は MC68060UM の表から (tools/m30/gen_m60_cycles.py と下の flow60)。Musashi の c.cyc は使わない。
+    var used = if g_s60.exc_v >= 0 { exc_cycles(g_s60.exc_v) } else { op_cycles(op) + g_s60.xc + flow60(c, op) };
     if g_s60.exc_pend == 2 { g_s60.exc_pend = 0; }
     if g_s60.trace { used += trace60(c, m); }
     return used;
+}
+
+// 実行してから分かる分岐のサイクル数 (MC68060UM 表 10-17、分岐キャッシュの予測なしの列)。
+//   Bcc: 表の値は不成立の 1。成立は前方 7、後方 3。DBcc: 表の値は 0。分岐 3、抜けると 8 (DBF は 7)。
+// 実機は分岐キャッシュが当たると 0-2 になる (ループの 2 回目から) ので、ここは多めに出る。
+fn flow60(c: Cpu30&, op: i32) -> i32 {
+    if (op & 0xF000) == 0x6000 && (op & 0x0E00) != 0 {
+        let d8 = op & 0xFF;
+        let len: u32 = if d8 == 0 { 4 } else if d8 == 0xFF { 6 } else { 2 };
+        if c.pc == c.ppc + len { return 0; }
+        return if c.pc < c.ppc + 2 { 2 } else { 6 };
+    }
+    if (op & 0xF0F8) == 0x50C8 {
+        if c.pc != c.ppc + 4 { return 3; }
+        return if (op & 0x0F00) == 0x0100 { 7 } else { 8 };
+    }
+    return 0;
+}
+
+// 例外の処理のサイクル数 (MC68060UM 表 10-26)。例外を起こした命令の時間も含む。
+fn exc60_cycles(v: i32) -> i32 {
+    if v <= 1 { return 45; }
+    if v == EXC_ZERO_DIVIDE || v == EXC_CHK { return 20; }
+    if v == EXC_FORMAT_ERROR { return 23; }
+    if v >= 24 && v < 32 { return 23; }   // 割り込み (オートベクタ、スプリアス)
+    if v == 48 { return 21; }             // FP の BSUN
+    if v >= 64 { return 23; }             // 割り込み (ベクタ番号をもらう)
+    return 19;
 }
 
 // 割り込みを受け付けられるか (68060 は例外の処理の最初の命令が終わるまで待つ)。
@@ -214,6 +247,7 @@ fn x_movec60_cr(c: Cpu30&, m: M68kMMU&, op: i32) {
     let n = w & 0xFFF;
     if !movec60_ok(n) { illegal(c, m); return; }
     if !is_super(c) { privilege(c, m); return; }
+    g_s60.xc += movec60_cyc(n);   // MC68060UM 表 10-24: 11 か 14
     let r: i32 = ((w >> 12) & 15) as! i32;
     let p .= g_pm;
     var v: u32 = 0;
@@ -241,6 +275,7 @@ fn x_movec60_rc(c: Cpu30&, m: M68kMMU&, op: i32) {
     let n = w & 0xFFF;
     if !movec60_ok(n) { illegal(c, m); return; }
     if !is_super(c) { privilege(c, m); return; }
+    g_s60.xc += 1 + movec60_cyc(n);   // MC68060UM 表 10-24: 12 か 15
     let v = rda(c, ((w >> 12) & 15) as! i32);
     let p .= g_pm;
     match n {
@@ -286,6 +321,7 @@ fn x_movem_re60(c: Cpu30&, m: M68kMMU&, op: i32) {
     }
     c.a[reg] = ea;
     c.cyc += count << 2;
+    g_s60.xc += count;   // MC68060UM 表 10-20
 }
 
 // MULx.L: 64 ビットの積は未実装 (オペランドを読んだあとで例外)。32 ビットの積は 68030 と同じ。
@@ -350,6 +386,17 @@ fn x_divl60(c: Cpu30&, m: M68kMMU&, op: i32) {
 // CINV / CPUSH (68060): キャッシュの選びが「なし」でも例外にしない。キャッシュはないので何もしない。
 fn x_cinv_cpush60(c: Cpu30&, m: M68kMMU&, op: i32) {
     if !is_super(c) { privilege(c, m); return; }
+    // MC68060UM 表 10-24 の最大値 (キャッシュの中身で変わる)。表の値は 17。
+    let scope = (op >> 3) & 3;
+    var t: i32 = 17;
+    if (op & 0x20) == 0 { t = if scope == 1 { 18 } else if scope == 2 { 274 } else { 17 }; }
+    else { t = if scope == 1 { 26 } else if scope == 2 { 2838 } else { 5394 }; }
+    g_s60.xc += t - 17;
+}
+
+// MOVEC の制御レジスタで違う分 (MC68060UM 表 10-24)。SFC DFC USP VBR PCR は 0、ほかは 3。
+fn movec60_cyc(n: u32) -> i32 {
+    return if n == 0 || n == 1 || n == 0x800 || n == 0x801 || n == 0x808 { 0 } else { 3 };
 }
 
 // MOVE16 (68060)。どの形も 16 バイトの境界にそろえ、4 ロングを読んでから書く。

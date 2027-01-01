@@ -7,8 +7,9 @@ goose の 68030 / 68040 の命令表 (m30_tables.goose) はそのまま使い、
   opmap30.txt  68030 の命令処理の名前 (m68ki_instruction_jump_table)
   opmap60.txt  68060 の命令処理の名前 (m68ki_060_instruction_jump_table)
   cyc040.bin   68040 のサイクル数 (m68ki_cycles[4])
-  cyc060.bin   68060 のサイクル数 (m68k_set_cpu_type(68060) のあとの CYC_INSTRUCTION)
-使い方: gen_m60_tables.py opmap30.txt opmap60.txt cyc040.bin cyc060.bin > src/m60_tables.goose
+  cyc060_um.bin 68060 の基本サイクル数。MC68060 User's Manual の表から gen_m60_cycles.py が作る
+               (Musashi の 68060 は 68040 の表を使うので、Musashi の表は使わない)
+使い方: gen_m60_tables.py opmap30.txt opmap60.txt cyc040.bin cyc060_um.bin > src/m60_tables.goose
 """
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -58,7 +59,7 @@ def main():
     w('// 68060 の命令表の差分 (tools/m30/gen_m60_tables.py が作ったもの。手で直さない)。')
     w('//')
     w('// 68030 / 68040 の表 (m30_tables.goose) のうち、68060 で命令の種類かサイクル数が違うところだけを持つ。')
-    w('// windows_x68k_mcp の Musashi (M68K_EMULATE_060) から取り出した表から作る。')
+    w('// 命令の種類は windows_x68k_mcp の Musashi (M68K_EMULATE_060) から、サイクル数は MC68060UM の表から作る。')
     w('')
     w('import .m30_bus;')
     w('import .m30_cpu;')
@@ -70,7 +71,7 @@ def main():
     w('// 上書きする命令の並び: 先頭、個数、種類 (下の dispatch60 の番号)。')
     w('let FAM60: i32[%d] = [%s];' % (3 * len(runs), ', '.join(str(x) for r in runs for x in r)))
     w('')
-    w('// 68040 とサイクル数が違う命令の並び: 先頭、個数、68060 のサイクル数。')
+    w('// 68040 とサイクル数が違う命令の並び: 先頭、個数、68060 のサイクル数 (MC68060UM 第 10 章、gen_m60_cycles.py)。')
     w('let CYC60: i32[%d] = [%s];' % (3 * len(cruns), ', '.join(str(x) for r in cruns for x in r)))
     w('')
     w('var g_fam60: u8[>..] = [];')

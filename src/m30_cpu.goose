@@ -316,6 +316,7 @@ fn ea_index(c: Cpu30&, m: M68kMMU&, base_in: u32) -> u32 {
         return base + xn + sext(ext & 0xFF, 1);
     }
     c.cyc += idx_cycles((ext & 0x3F) as! i32);
+    if g_m60 { g_s60.xc += if (ext & 7) != 0 { 3 } else { 1 }; }   // MC68060UM 表 10-5: フル形式 +1、メモリ間接 +2 さらに
     if (ext & 0x80) != 0 { base = 0; }
     if (ext & 0x40) == 0 {
         xn = if r < 8 { c.d[r] } else { c.a[r - 8] };
@@ -398,8 +399,8 @@ let EXC_CYCLES: i32[32] = [4, 4, 50, 50, 20, 38, 40, 20, 34, 25, 20, 20, 4, 4, 4
                            4, 4, 4, 4, 4, 4, 4, 4, 30, 30, 30, 30, 30, 30, 30, 30];
 
 fn exc_cycles(v: i32) -> i32 {
+    if g_m60 { return exc60_cycles(v); }
     if v < 32 { return EXC_CYCLES[v]; }
-    if v == EXC_UNIMP_INTEGER && g_m60 { return 20; }   // 68060 の未実装の整数命令 (不当命令と同じにする、Musashi と同じ)
     return if v < 48 { 20 } else { 4 };
 }
 
@@ -440,6 +441,7 @@ fn jump_vector(c: Cpu30&, m: M68kMMU&, v: i32) {
 }
 
 fn charge_exception(c: Cpu30&, v: i32) {
+    if g_m60 { g_s60.exc_v = v; }
     c.cyc += exc_cycles(v) - op_cycles(c.ir);
 }
 
@@ -657,5 +659,5 @@ fn bus_fault_exception(c: Cpu30&, m: M68kMMU&) -> i32 {
         bus_clear_fault(m);
         c.halted = true;
     }
-    return c.fault_cyc + exc_cycles(v);
+    return (if g_m60 { 0 } else { c.fault_cyc }) + exc_cycles(v);   // 68060 の表 10-26 は命令の時間を含む
 }

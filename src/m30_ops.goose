@@ -489,6 +489,7 @@ fn x_movem_re(c: Cpu30&, m: M68kMMU&, op: i32) {
         }
     }
     c.cyc += count << 2;
+    if g_m60 { g_s60.xc += count; }   // MC68060UM 表 10-20: n を足す
 }
 
 fn x_movem_er(c: Cpu30&, m: M68kMMU&, op: i32) {
@@ -508,6 +509,7 @@ fn x_movem_er(c: Cpu30&, m: M68kMMU&, op: i32) {
     }
     if mode == 3 { c.a[reg] = ea; }
     c.cyc += count << 2;
+    if g_m60 { g_s60.xc += count; }   // MC68060UM 表 10-20: n を足す
 }
 
 fn x_movep_er(c: Cpu30&, m: M68kMMU&, op: i32) {
@@ -891,7 +893,10 @@ fn bitfield(c: Cpu30&, m: M68kMMU&, op: i32, kind: i32) {
     let uoff: u32 = off as! u32;
     if kind >= 4 && kind <= 6 {
         var data = rd32(c, m, ea) << uoff;
-        if uoff + width > 32 { data |= (rd8(c, m, ea + 4) << uoff) >> 8; }
+        if uoff + width > 32 {
+            data |= (rd8(c, m, ea + 4) << uoff) >> 8;
+            if g_m60 { g_s60.xc += 2; }   // MC68060UM 表 10-16: 5 バイトにまたがる
+        }
         put(c, M30_SR_N, (data & 0x80000000) != 0);
         var v: u32 = 0;
         if kind == 5 { v = ((data as! i32) >> (32 - width)) as! u32; }
@@ -939,6 +944,7 @@ fn bitfield(c: Cpu30&, m: M68kMMU&, op: i32, kind: i32) {
     else if kind == 2 { wr32(c, m, ea, data_long & ~mask_long); }
     else if kind == 3 { wr32(c, m, ea, data_long | mask_long); }
     if width + uoff > 32 {
+        if g_m60 { g_s60.xc += if kind == 0 { 2 } else { 4 }; }   // MC68060UM 表 10-16: 5 バイトにまたがる
         let mb = mask_base & 0xFF;
         let db = rd8(c, m, ea + 4);
         if (db & mb) != 0 { nz = true; }
@@ -1295,6 +1301,7 @@ fn x_reset(c: Cpu30&, m: M68kMMU&, op: i32) {
     if !is_super(c) { privilege(c, m); return; }
     bus_reset_devices(m);
     c.cyc += 518;
+    if g_m60 { g_s60.xc += 520 - 255; }   // MC68060UM 表 10-24: 520 (表の 1 バイトに入らない分)
 }
 
 fn x_stop(c: Cpu30&, m: M68kMMU&, op: i32) {

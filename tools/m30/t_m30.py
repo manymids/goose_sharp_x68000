@@ -131,8 +131,11 @@ def known_difference(op):
     return 'F-line, no FPU (XEiJ)' if ((op >> 9) & 7) != 0 else 'PMOVE, 68EC030 (XEiJ)'
 def no_msp(line):
     # 68060 に MSP はない。照合プログラムの MSP は前の試験の残り (Musashi の sp[6]) なので比べない。
+    # サイクル数も比べない: Musashi の 68060 は 68040 の表を使い、goose は MC68060UM の表を使う
+    # (goose の 68060 のサイクル数は test_core の test_m60_cycles で表の値と比べる)。
     f = line.split()
     if len(f) > 18: f[18] = '-'
+    if len(f) > 26: f[26] = '-'
     return ' '.join(f)
 if M60:
     a = [x if x in (None, 'skip') else no_msp(x) for x in a]
