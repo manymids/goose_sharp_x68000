@@ -41,7 +41,7 @@ extern int g_cpu_mhz;
 extern int g_run_ahead;
 int cpu_clock_index(int mhz);
 
-/* CPU menu (0 = 68000, 1 = 68030, 2 = 68040): what runs, whether the X68030 ROMs are there, whether
+/* CPU menu (0 = 68000, 1 = 68030, 2 = 68040, 3 = 68060): what runs, whether the X68030 ROMs are there, whether
  * the menu may switch now. A pick goes through cpu_choice_request. */
 extern int g_cpu_choice;
 extern int g_cpu30_ok;

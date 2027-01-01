@@ -389,18 +389,18 @@ void host_run_ahead_changed(void) {
     run_ahead_check_menu();
 }
 
-/* CPU menu: 901 68000, 902 68030, 903 68040. The X68030 ones are grey without iplrom30.dat and
- * rom30.dat; all three are grey while ARCL MCP drives the machine. */
+/* CPU menu: 901 68000, 902 68030, 903 68040, 904 68060. The X68030 ones are grey without iplrom30.dat and
+ * rom30.dat; all four are grey while ARCL MCP drives the machine. */
 static HMENU g_cpu_menu = NULL;
 
 static void cpu_choice_check_menu(void) {
     int i;
     if (!g_cpu_menu) return;
-    for (i = 0; i < 3; i++) {
+    for (i = 0; i < 4; i++) {
         int ok = g_cpu_switchable && (i == 0 || g_cpu30_ok);
         EnableMenuItem(g_cpu_menu, 901 + i, MF_BYCOMMAND | (ok ? MF_ENABLED : MF_GRAYED));
     }
-    CheckMenuRadioItem(g_cpu_menu, 901, 903, 901 + g_cpu_choice, MF_BYCOMMAND);
+    CheckMenuRadioItem(g_cpu_menu, 901, 904, 901 + g_cpu_choice, MF_BYCOMMAND);
 }
 
 void host_cpu_choice_changed(void) {
@@ -434,7 +434,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 g_settings_changed = 1;
                 return 0;
             }
-            if (id >= 901 && id <= 903) {
+            if (id >= 901 && id <= 904) {
                 cpu_choice_request(id - 901);
                 return 0;
             }
@@ -781,6 +781,7 @@ bool win32_ui_init(X68kByteView title_bytes, int w, int h, int scale) {
     AppendMenuA(g_cpu_menu, MF_STRING, 901, "68&000 (X68000)");
     AppendMenuA(g_cpu_menu, MF_STRING, 902, "68&030 (X68030)");
     AppendMenuA(g_cpu_menu, MF_STRING, 903, "68&040 (X68030 + 68040)");
+    AppendMenuA(g_cpu_menu, MF_STRING, 904, "68&060 (X68030 + 68060, experimental)");
     AppendMenuA(hMenuBar, MF_POPUP, (UINT_PTR)g_cpu_menu, "C&PU");
     g_expansion_menu = CreatePopupMenu();
     AppendMenuA(g_expansion_menu, MF_STRING, 951, "&Mercury Unit (PCM, FM)");

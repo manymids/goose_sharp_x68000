@@ -548,7 +548,7 @@ fn status_object(emu: X68kEmulator&, obj: u8[>..]&) {
     if (g_mcp_layers & MCP_LAYER_L4) != 0 { obj.append(",\"l4\""); }
     format(obj, "],\"fps\":", machine_fps(emu), ",\"screen\":{\"width\":", emu.ppu.screen_w, ",\"height\":", emu.ppu.screen_h,
         "},\"features\":[\"exact_break\",\"named_states\",\"audio\",\"run_ahead\"],\"cpu\":\"",
-        if emu.mmu.machine030 { "68030" } else { "68000" }, "\",\"state_dir\":");
+        if !emu.mmu.machine030 { "68000" } else if g_mpu060 { "68060" } else { "68030" }, "\",\"state_dir\":");   // 68040 も前と同じく 68030
     json_append_quoted(obj, state_dir());
     obj.append(",");
     append_common(obj, emu);

@@ -30,6 +30,8 @@ import .x68k_olivia;
 import .x68k_mercury;
 import .x68k_dma_bus;
 import .m30_bus;
+import .m60_ops;
+import .m60_tables;
 import .x68k_spc030;
 import .x68k_ppu;
 
@@ -1029,9 +1031,13 @@ fn test_launch_args() {
     o = LaunchOptions {};
     check("args: --cpu 68030 after 68040 drops the 68040", launch::parse(["--cpu", "68040", "--cpu", "68030"], o) == "" && o.machine030 && !o.mpu040);
     o = LaunchOptions {};
-    check("args: --cpu rejects other CPUs", launch::parse(["--cpu", "68060"], o) == "--cpu must be 68000, 68030 or 68040\n");
+    check("args: --cpu 68060 is the X68030 with a 68060", launch::parse(["--cpu", "68060", "--ext-mem"], o) == "" && o.machine030 && o.mpu040 && o.mpu060 && o.ext_mem);
     o = LaunchOptions {};
-    check("args: --ext-mem needs the X68030", launch::parse(["--ext-mem"], o) == "--ext-mem needs --cpu 68030 or 68040\n");
+    check("args: --cpu 68040 after 68060 drops the 68060", launch::parse(["--cpu", "68060", "--cpu", "68040"], o) == "" && o.machine030 && o.mpu040 && !o.mpu060);
+    o = LaunchOptions {};
+    check("args: --cpu rejects other CPUs", launch::parse(["--cpu", "68020"], o) == "--cpu must be 68000, 68030, 68040 or 68060\n");
+    o = LaunchOptions {};
+    check("args: --ext-mem needs the X68030", launch::parse(["--ext-mem"], o) == "--ext-mem needs --cpu 68030, 68040 or 68060\n");
     o = LaunchOptions {};
     check("args: --ram out of range", launch::parse(["--ram", "13"], o) == "--ram must be 1 to 12\n");
     o = LaunchOptions {};
@@ -1760,6 +1766,64 @@ fn test_m40_fpu() {
     m30::select_cpu(false);
 }
 
+// 68060 (--cpu 68060、FPU なし、MMU なし)。細かい動きは tools/m30 の照合道具で windows_x68k_mcp の
+// Musashi の 68060 と比べてある。ここでは主な違いだけを確かめる。
+fn m60_run(c: Cpu30&, words: u32[:]) {
+    let m .= g_mmu;
+    for i in words.len { m30::bus_w16(m, 0x2000 + 2 * (i as! u32), words[i]); }
+    c.pc = 0x2000;
+    c.a[7] = 0x8000;
+    c.sr = 0x2700;
+    m30::step(c, m);
+}
+
+fn test_m60() {
+    fresh();
+    let m .= g_mmu;
+    m30::bus_clear_fault(m);
+    m30::select_model(2);
+    var c = Cpu30 {};
+    m30::reset60(c);
+    m30::bus_w32(m, 0x2C, 0x4000);        // F ライン
+    m30::bus_w32(m, 0x18, 0x4100);        // CHK
+    m30::bus_w32(m, 0xF4, 0x4200);        // 61: 未実装の整数命令
+    m30::bus_w32(m, 0x10, 0x4300);        // 不当命令
+    m60_run(c, [0x4E7A, 0x0808]);          // MOVEC PCR,D0
+    check_eq("m60: MOVEC reads PCR (68060, revision 1, no FPU)", c.d[0], 0x04310102);
+    m60_run(c, [0x4E7A, 0x0803]);          // MOVEC MSP,D0
+    check_eq("m60: there is no MSP (illegal instruction)", c.pc, 0x4300);
+    c.a[1] = 0x3000;
+    m60_run(c, [0x0349, 0x0010]);          // MOVEP.L $10(A1),D1
+    check("m60: MOVEP is an unimplemented integer instruction (vector 61, format 0)",
+        c.pc == 0x4200 && c.a[7] == 0x8000 - 8 && m30::bus_r16(m, 0x8000 - 2) == 0x00F4 && m30::bus_r32(m, 0x8000 - 6) == 0x2000);
+    m60_run(c, [0x4C01, 0x0401]);          // MULU.L D1,D1:D0 (64 ビットの積)
+    check_eq("m60: MULU.L with a 64-bit product is unimplemented", c.pc, 0x4200);
+    c.d[1] = 7; c.d[0] = 3;
+    m60_run(c, [0x4C01, 0x0000]);          // MULU.L D1,D0
+    check_eq("m60: MULU.L with a 32-bit product runs", c.d[0], 21);
+    m60_run(c, [0xF280, 0x0000]);          // FNOP
+    check("m60: an FPU op without an FPU takes vector 11 with a format 4 frame",
+        c.pc == 0x4000 && c.a[7] == 0x8000 - 16 && m30::bus_r16(m, 0x8000 - 10) == 0x402C && c.fpiar == 0x2000);
+    c.d[2] = 100; c.d[3] = 50;
+    m60_run(c, [0x4583]);                  // CHK.W D3,D2 (範囲の外)
+    check_eq("m60: CHK out of range takes vector 6", c.pc, 0x4100);
+    c.d[2] = 5;
+    m30::bus_w16(m, 0x2000, 0x4583);
+    c.pc = 0x2000; c.a[7] = 0x8000; c.sr = 0x270F;   // N Z V C が立っている
+    m30::step(c, m);
+    check_eq("m60: CHK in range clears N and leaves Z, V, C", c.sr & 0x0F, 0x07);
+    // 保存した状態には 68060 の記録が入り、ほかの CPU の機械には戻せない
+    g_mpu060 = true;
+    m30::g_s60.pcr = m30::pcr_write(m30::PCR_RESET, 1);
+    var nat: u8[>..] = [];
+    state::native_save(nat);
+    m30::g_s60.pcr = 0;
+    check("m60: the state keeps PCR", state::native_load(nat[..], true) && m30::g_s60.pcr == 0x04310103);
+    g_mpu060 = false;
+    check("m60: a 68060 state does not load on another CPU", !state::native_load(nat[..], false));
+    m30::select_model(0);
+}
+
 // X68030 の 68030 は MC68EC030 で FPU なし (XEiJ の -copro0=0 と同じ): FPU とほかのコプロセッサの命令は
 // F ライン例外、PMOVE で MMU のレジスタに書いても変わらず、読むと 0。
 fn test_m30_ec030() {
@@ -2034,6 +2098,7 @@ fn main() {
     test_mercury();
     test_m30_bus();
     test_m40_fpu();
+    test_m60();
     test_m30_ec030();
     test_spc030();
     test_ppu_line();

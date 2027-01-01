@@ -13,7 +13,7 @@ let ::GUI_CLOCK = 0;
 let ::GUI_SCALE = 1;
 let ::GUI_WIDTH = 2;
 let ::GUI_AHEAD = 3;   // ウィンドウで先読みして見せるフレーム数 (0 で使わない)
-let ::GUI_CPU = 4;     // CPU メニュー: 68000 (X68000)、68030 か 68040 (X68030)
+let ::GUI_CPU = 4;     // CPU メニュー: 68000 (X68000)、68030、68040、68060 (X68030)
 let ::GUI_MERCURY = 5; // 拡張メニュー: Mercury Unit を付ける (1) か付けない (0) か
 let ::AHEAD_SHOW_MAX = 4;
 let INT_COUNT = 6;
@@ -53,7 +53,7 @@ fn set_int(key: i32, value: i32) -> bool {
     } else if key == GUI_AHEAD {
         ok = value >= 0 && value <= AHEAD_SHOW_MAX;
     } else if key == GUI_CPU {
-        ok = value == 68000 || value == 68030 || value == 68040;
+        ok = value == 68000 || value == 68030 || value == 68040 || value == 68060;
     } else if key == GUI_MERCURY {
         ok = value == 0 || value == 1;
     }

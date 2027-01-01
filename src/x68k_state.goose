@@ -21,6 +21,7 @@ import .x68k_mercury;
 import .m30_cpu;
 import .m30_mmu;
 import .m30_bus;
+import .m60_ops;
 namespace state;
 
 // チェックポイントの置き場所の種類: 保存スロット、名前付きのスナップショット、巻き戻し。
@@ -67,25 +68,44 @@ fn native_save(out: u8[>..]&) {
     var c: u8[>..] = [];
     mcry::save_into(c);
     to_bytes(c, out);
+    // 68060 (--cpu 68060) のときだけ 4 つ目: PCR などの 68060 だけのレジスタ (m60_ops.goose)。
+    // ほかの CPU の記録は前と同じ 3 つのまま (前の版のファイルもそのまま読める)。
+    if g_mpu060 {
+        var d: u8[>..] = [];
+        m30::save60(d);
+        to_bytes(d, out);
+    }
 }
 
 // 中身が正しければ true。apply のときだけ状態を置き換える (どちらかが悪ければどちらも変えない)。
+// 68060 の記録があるのは 68060 の機械のときだけ (なければ 68060 の機械には戻せない)。
 fn native_load(data: const u8[:], apply: bool) -> bool {
     let end1, ok1 = syl::image_end(data, 0);
     guard ok1 else { return false; }
     let end2, ok2 = syl::image_end(data, end1);
     guard ok2 else { return false; }
     let end3, ok3 = syl::image_end(data, end2);
-    guard ok3 && end3 == data.len else { return false; }
+    guard ok3 else { return false; }
+    var end4 = end3;
+    if g_mpu060 {
+        guard end3 < data.len else { return false; }
+        let e4, ok4 = syl::image_end(data, end3);
+        guard ok4 else { return false; }
+        end4 = e4;
+    }
+    guard end4 == data.len else { return false; }
     var a, oka = from_bytes<u8[>..]>(data[..end1]);
     var b, okb = from_bytes<u8[>..]>(data[end1..end2]);
     var c, okc = from_bytes<u8[>..]>(data[end2..end3]);
     guard oka && okb && okc else { return false; }
     guard syl::load_from(a[..], false) && n3d::load_from(b[..], false) && mcry::load_from(c[..], false) else { return false; }
+    var d, okd = from_bytes<u8[>..]>(data[end3..end4]);
+    if g_mpu060 { guard okd && m30::load60(d[..], false) else { return false; } }
     if apply {
         syl::load_from(a[..], true);
         n3d::load_from(b[..], true);
         mcry::load_from(c[..], true);
+        if g_mpu060 { m30::load60(d[..], true); }
     }
     return true;
 }

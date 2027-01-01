@@ -490,7 +490,7 @@ int c_get_run_ahead(void) {
     return g_run_ahead;
 }
 
-/* CPU menu: 0 = 68000 (X68000), 1 = 68030, 2 = 68040 (both on the X68030). The frontend tells the
+/* CPU menu: 0 = 68000 (X68000), 1 = 68030, 2 = 68040, 3 = 68060 (1-3 on the X68030). The frontend tells the
  * host what is running and whether the X68030 ROMs are there; a pick waits for the frontend. */
 int g_cpu_choice = 0;
 int g_cpu30_ok = 0;
@@ -506,7 +506,7 @@ void c_set_cpu_choice(int choice, int rom30_ok, int switchable) {
 }
 
 void cpu_choice_request(int choice) {
-    if (!g_cpu_switchable || choice < 0 || choice > 2 || choice == g_cpu_choice) return;
+    if (!g_cpu_switchable || choice < 0 || choice > 3 || choice == g_cpu_choice) return;
     if (choice != 0 && !g_cpu30_ok) return;
     g_cpu_request = choice;
 }

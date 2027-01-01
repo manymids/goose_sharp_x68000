@@ -27,12 +27,21 @@ import .m30_ops;
 import .m30_tables;
 import .m30_mmu;
 import .m30_bus;
+import .m60_ops;
+import .m60_tables;
 namespace emu;
 
 // X68030 (--cpu 68030): CPU は 68030 (m30_cpu)、ROM と機器は X68030 のもの。
 var ::g_machine030: bool = false;
 // --cpu 68040: X68030 の機械で CPU を 68040 (FPU 付き) にする。システムポートは X68030 のまま ($DC)。
 var ::g_mpu040: bool = false;
+// --cpu 68060: X68030 の機械で CPU を 68060 (FPU なし、MMU なし) にする。g_mpu040 も立つ。
+var ::g_mpu060: bool = false;
+
+// 今の機械の CPU の種類 (m30::select_model の番号): 0 は 68030 (と 68000 の機械)、1 は 68040、2 は 68060。
+fn ::cpu_model() -> i32 {
+    return if !g_machine030 { 0 } else if g_mpu060 { 2 } else if g_mpu040 { 1 } else { 0 };
+}
 
 
 struct X68kEmulator {
@@ -79,7 +88,7 @@ fn active(emu: X68kEmulator&) -> bool {
 }
 
 fn init(emu: X68kEmulator&) {
-    m30::select_cpu(g_machine030 && g_mpu040);
+    m30::select_model(cpu_model());
     emu.session = X68kSession {};
     assert(emu.bind());
     emu.mmu.fm.power_on();
@@ -135,6 +144,7 @@ fn reset(emu: X68kEmulator&) {
 fn reset030(emu: X68kEmulator&) {
     emu.cpu30 = Cpu30 {};
     m30::g_pm = m30::Pmmu30 {};
+    m30::reset60(emu.cpu30);   // 68060 のレジスタ (PCR など)。ほかの CPU では使わない
     m30::bus_clear_fault(emu.mmu);
     emu.mmu.reset_overlay = false;
     emu.mmu.sysport_cputype = 0xDC; // 68030、25 MHz
@@ -241,7 +251,8 @@ fn step_core(emu: X68kEmulator&) -> i32 {
         cycles = m68k::step(emu.cpu, emu.mmu);
     }
     emu.advance_clock(cycles);
-    if interrupt_waiting(emu) {
+    // 68060 は例外の処理の最初の命令が終わるまで割り込みを受けない (ほかの CPU では常に受けられる)
+    if interrupt_waiting(emu) && (!m30::g_m60 || m30::irq_ok60()) {
         let extra = take_interrupt(emu);
         if extra > 0 {
             emu.advance_clock(extra);
