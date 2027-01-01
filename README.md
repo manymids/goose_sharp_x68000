@@ -263,15 +263,28 @@ stdio対応のMCPクライアントから、次のように起動します。初
 | 実行制御 | `arcl_status`、`arcl_run`、`arcl_pause`、`arcl_resume`、`arcl_reset` |
 | 入力・画面（L0） | `arcl_key`、`arcl_type`、`arcl_joypad`、`arcl_mouse`、`arcl_clear_input`、`arcl_input_state`、`arcl_input_macro`、`arcl_screenshot` |
 | コンソール（L1） | `arcl_console_read`、`arcl_command`、`arcl_mount` |
-| デバッグ（L2） | `arcl_registers`、`arcl_read_mem`、`arcl_write_mem`、`arcl_step`、`arcl_breakpoint`、`arcl_disasm`、`arcl_run_ahead` |
+| デバッグ（L2） | `arcl_registers`、`arcl_read_mem`、`arcl_write_mem`、`arcl_step`、`arcl_breakpoint`、`arcl_disasm`、`x68k_run_ahead` |
 | 機器観測（L3） | `arcl_video`、`arcl_irq`、`arcl_dma`、`arcl_vram`、`x68k_opm`、`x68k_n3d` |
-| 保存 | `arcl_save_state`、`arcl_load_state`（`path` を付けるとファイルへ保存・ファイルから復元）、`arcl_snapshot` / `arcl_rewind`（L4） |
+| 保存 | `arcl_save_state`、`arcl_load_state`（名前付きスロットをファイルに残す。`path` も可）、`arcl_snapshot` / `arcl_rewind`（L4、メモリ上） |
+
+### ARCL 共通仕様 v0.6（統合型）
+
+`arcl_common_spec.md`（v0.6）の 12 章に合わせています。`arcl_status` は `arcl_spec: "0.6"` を返します。要点は次のとおりです。
+
+- **応答。** 成功は `content` に画像ブロック（あれば）とペイロードの JSON のテキスト 1 つ、`structuredContent` に同じペイロード。ツールの失敗は `isError: true` と `{"error": {"code", "message"}, ...}`。code は `bad_argument` `unknown_key` `layer_disabled` `limit_exceeded` `unsupported` `not_found` `path_denied` `busy` `internal`。エラーも含めてすべての応答に `machine`（`"x68k"`）`frame` `state` `running` が付きます。
+- **プロトコルの誤り。** 知らないツール、レイヤーを有効にしていないツール、型の違う引数（`"frames": "3"` など）は JSON-RPC の `-32602`。JSON として読めない行には `id: null` の `-32700` を返し、次の行からまた普通に答えます。
+- **番地。** JSON の整数か、`0x` / `$` / 末尾 `h` の付いた 16 進の文字列（`"0x2000"`、`"$2000"`、`"2000h"`）。`"2000"` のような何も付かない文字列は `bad_argument` です（以前は 10 進、a〜f を含めば 16 進と読んでいました）。出力は `"0x"` と小文字の 16 進。バイト列は `arcl_read_mem` も `arcl_write_mem` も `data`（小文字の 16 進。書き込みでは `data_hex` も可）。レジスタの値（`arcl_registers`、`arcl_step`、`arcl_stack`、`x68k_run_ahead` の `results`）も同じ `"0x…"` の小文字 16 進の文字列で、`arcl_write_registers` には番地と同じく整数か 16 進の文字列を渡します。
+- **保存。** `slot` は名前（`[A-Za-z0-9_-]`、1〜64 文字）で、ステートのフォルダ（`--arcl-state-dir DIR`。既定は実行ファイルの隣の `arcl-state`）に `<slot>.x68s` として残り、終了後も使えます。同じ名前は上書きします。`slot` の代わりに `path`（`--arcl-allow-root` のフォルダの中）も渡せます。応答は `slot` と `path`。以前の整数のスロット 0〜9 は名前 `"0"`〜`"9"` として受け（これもファイルになります）、引数が無ければ名前は `"0"` です。
+- **ホストのファイル。** `path` を受けるツール（`arcl_screenshot`、`arcl_audio_record`、`arcl_save_state` / `arcl_load_state`、`arcl_mount`、`arcl_host_dir`、`x68k_run_ahead`）が触れるのは `--arcl-allow-root DIR`（繰り返し指定可）のフォルダの中だけで、外は `path_denied` です。指定しなければ作業フォルダだけです。相対パスは最初のフォルダから数え、応答の `path` は絶対パスになります。
+- **入力。** キーとボタンの名前は大文字小文字を区別せず、応答は小文字です（`enter` → `return`、`esc` → `escape`、`del` → `delete`、`ins` → `insert`、`bs` → `backspace`）。`arcl_key`・`arcl_joypad`・`arcl_mouse` の `tap` は `frames` ちょうど進めます。`arcl_mouse` に `action: tap` があり、`arcl_type` は `typed` と `dropped` を返します（キーの無い文字は飛ばします）。
+- **`arcl_input_macro`。** ステップは `{"tool": "arcl_key", "args": {...}}`（以前の `{"op": "key", ...}` も使えます）。先に全ステップを調べてから実行し、応答は `steps_completed`、`frames_used`、`results`（各ステップの応答）、失敗したときは `failed_step` と `error`。
+- **名前の変更。** `arcl_run_ahead` は共通の verb ではないので、一覧では `x68k_run_ahead` です。古い名前でも呼べます。
 
 ステートファイルは約 16 MB に、挿入中のFD/HDDイメージの大きさを足したサイズになります（40 MB のHDDなら約 56 MB）。メディアの内容も含むので、読み込みにはディスクイメージが要りません。書いたのと同じビルドでだけ読めます。壊れたファイルや別の版のファイルは理由を返して拒否し、機械の状態は変えません。
 
 ### `arcl_screenshot`
 
-`arcl_windows_x68k` と同じ引数と応答です。
+画像は MCP の画像ブロック（`{"type":"image","mimeType":"image/png","data":...}`）で返します。`arcl_load_state` の直後でも撮れます（VRAM から描き直します）。
 
 | 引数 | 内容 |
 |---|---|
@@ -279,48 +292,48 @@ stdio対応のMCPクライアントから、次のように起動します。初
 | `scale` | 整数倍の拡大（1〜16）。最近傍だけなので色は作りません。拡大後は 480,000 画素まで |
 | `grid` | 元の画面の `grid` ドットごとにマゼンタの線を引く（`scale` 2 以上） |
 | `path` | ファイルに書く。`.png` で終わればPNG、それ以外はBMP |
-| `inline` | PNG を base64 で応答の `image_png_base64` に入れる。既定 `true` |
+| `inline` | PNG を画像ブロックで返す。既定 `true`。`false` なら画像を付けない |
 
-応答は `source_width` / `source_height`（元の画面）、`x` `y` `w` `h` `scale`、`width` / `height`（出力の大きさ）、`path`、`image_png_base64` です。`path` を省くとファイルは書きません。`arcl_input_macro` の `screenshot` も同じ引数で、結果は手順ごとの `result` に入ります。
+ペイロードは `source_width` / `source_height`（元の画面）、`x` `y` `w` `h` `scale`、`width` / `height`（出力の大きさ）、`path` です。v0.5 の `image_png_base64` は無くなりました（画像ブロックに替わりました）。`path` を省くとファイルは書きません。`arcl_input_macro` の `arcl_screenshot` のステップは、画像ブロックをマクロの応答に入れます。
 
 ### `arcl_run` と `arcl_breakpoint`
 
-`arcl_run` は `frames`（既定1）のほかに、`arcl_windows_x68k` と同じ `until_break`（L2）と `text_match`（L1）を受け付けます。`until_break: true` ならブレークポイントに当たったところで、`text_match` ならその文字列がコンソールに出たところで止まり、`stop_reason` が `breakpoint`（当たったものを `breakpoint` に）または `text_match`（その行を `matched_line` に）になります。`until_break` がなければブレークポイントでは止まりません（`arcl_resume` や GUI でも止まりません）。
+`arcl_run` は `frames`（既定1）のほかに、`arcl_windows_x68k` と同じ `until_break`（L2）と `text_match`（L1）を受け付けます。`until_break: true` ならブレークポイントに当たったところで、`text_match` なら呼んだ後にその文字列がコンソールに新しく出たところで止まり（呼ぶ前から画面にある文字は数えません）、`stop_reason` が `breakpoint` または `text_match`（その行を `matched_line` に）になります。`breakpoint` のときは当たったものを `break` に入れます（`id` `type` `pc` `address` `size` `value` `is_write` と一文の `description`。読み書きでは `address` / `size` / `value` はアクセス全体、`hit_address` は監視範囲に入った最初のバイト。同じものを以前の名前 `breakpoint` にも入れます）。`until_break` がなければ `arcl_run` はブレークポイントでは止まりません。`arcl_resume` の自由実行は、ブレークポイントやウォッチポイントに当たるとデバッガと同じく止まり（`state` は `"paused"`）、次に時間を進めるまで `arcl_status` と `arcl_pause` の応答に同じ形の `break` が入ります。MCP を使わない GUI の実行はブレークポイントでは止まりません。
 
 `arcl_breakpoint` は最大8個のブレークポイントとウォッチポイントを持ちます。
 
 | `action` | 内容 |
 |---|---|
 | `add` | `type`（`exec` / `read` / `write` / `access`）、`address`、`length`（既定1）。番号 `id` を返す |
-| `remove` | `bp_id` に `add` が返した番号 |
+| `remove` | `id` に `add` が返した番号（`bp_id` も可） |
 | `clear` / `list` | すべて消す / 一覧 |
 
-`exec` は範囲の番地の命令を実行する前に、`read` / `write` / `access` はその範囲に CPU か DMA が触れた命令の後に止まります（命令の読み込みは数えません）。`arcl_windows_x68k` はフレーム単位でしか止まれませんが、こちらは命令単位で止まり、フレームの途中で止まったときは次の `arcl_run` がその続きから進めます。`action` を省くと、この版の元の形として `address`（省けば PC）に `exec` を足します。`arcl_run_ahead` の写しは `until_break` なしでもブレークポイントで止まります。表はステートの保存・復元では変わりません。
+`exec` は範囲の番地の命令を実行する前に、`read` / `write` / `access` はその範囲に CPU か DMA が触れた命令の後に止まります（命令の読み込みは数えません）。`break` の `pc` は、読み書きではアクセスした命令の先頭の番地、`exec` では止めた番地（その命令はまだ実行していません）です。1 回の実行で記録するのは最初に当たった 1 件だけです。`arcl_windows_x68k` はフレーム単位でしか止まれませんが、こちらは命令単位で止まり、フレームの途中で止まったときは次の `arcl_run` がその続きから進めます。`action` を省くと、この版の元の形として `address`（省けば PC）に `exec` を足します。`x68k_run_ahead` の写しは `until_break` なしでもブレークポイントで止まります。表はステートの保存・復元では変わりません。
 
 ### `arcl_mouse`・`arcl_input_state`・`arcl_audio_record`
 
-- `arcl_mouse` は `arcl_windows_x68k` と同じ形（`action` が `move` なら `dx` `dy`、`press` / `release` なら `button` に `left` か `right`）を受け付けます。`action` を省くと、この版の元の形（`dx` `dy` と、`left` / `right` に 0 か 1）です。`arcl_input_macro` の `mouse` も同じです。
+- `arcl_mouse` は `action` が `move` なら `dx` `dy`（時間は進めません）、`press` / `release` なら `button` に `left` か `right`、`tap` なら押して `frames` 進めて離します。`action` を省くと、この版の元の形（`dx` `dy` と、`left` / `right` に 0 か 1）です。
 - `arcl_input_state` は押しているキーをすべて `arcl_key` の名前で返し、マウスのボタンとまだ届いていない動きも返します。`arcl_clear_input` はマウスのボタンも離し、届いていない動きを捨てます。
-- `arcl_audio_record` の `stop` は `seconds` と `rms` も返し、`inline: true` で WAV を base64 の `audio_wav_base64` に入れます（2 MB、約12秒まで。長いときは `inline_omitted` を返すので `path` を使ってください）。
+- `arcl_audio_record` は `frames`（1〜3600）だけ進めながら録音し、`frames_used` `peak` `rms` `silent` `first_sound_sample`（無音なら `null`）`rate` `samples`、`path` を渡せば WAV に書いてその `path` を返します。以前の `action`（`start` / `stop` / `status`）の形も残してあり、その `stop` は `seconds` と `rms` も返し、`inline: true` で WAV を base64 の `audio_wav_base64` に入れます（2 MB、約12秒まで。長いときは `inline_omitted` を返すので `path` を使ってください）。
 
 ### `arcl_key` で使えるキー名
 
 | 種類 | 名前 |
 |---|---|
 | 英数字 | `a`〜`z`、`0`〜`9` |
-| 基本 | `space`、`return`（`enter`）、`tab`、`backspace`、`escape` |
+| 基本 | `space`、`return`（`enter`）、`tab`、`backspace`（`bs`）、`escape`（`esc`） |
 | カーソル | `up`、`down`、`left`、`right` |
 | 修飾 | `shift`（`lshift`）、`ctrl`、`opt1`、`opt2` |
 | ファンクション | `f1`〜`f10`、`xf1`〜`xf5` |
-| 編集 | `home`、`del`（`delete`）、`ins`（`insert`）、`rollup`、`rolldown`、`undo`、`clr` |
+| 編集 | `home`、`delete`（`del`）、`insert`（`ins`）、`rollup`、`rolldown`、`undo`、`clr` |
 | モード | `caps`、`kana`、`romaji`、`code`、`hiragana`、`zenkaku` |
 | その他 | `help`、`break`、`copy` |
 
-`f12` と `scrolllock` はエミュレータ側の機能に割り当てているので、送らずにエラーを返します。記号は `arcl_type` で文字として入力できます（印字可能な ASCII はすべて対応）。
+名前は大文字小文字を区別しません。応答と `arcl_input_state` は各行の最初の名前を使います。`f12` と `scrolllock` はエミュレータ側の機能に割り当てているので、送らずにエラーを返します。記号は `arcl_type` で文字として入力できます（印字可能な ASCII はすべて対応）。
 
-### `arcl_run_ahead`
+### `x68k_run_ahead`
 
-機械の写しを別スレッドで先へ進め、結果だけを返します。本体の機械（レジスタ、メモリ、画面、音、フレーム番号）は変わりません。`variants` を渡すと、押しっぱなしにする入力の違う写しを並行して走らせます。
+（v0.5 までの名前は `arcl_run_ahead`。その名前でも呼べますが、一覧には出しません。）機械の写しを別スレッドで先へ進め、結果だけを返します。本体の機械（レジスタ、メモリ、画面、音、フレーム番号）は変わりません。`variants` を渡すと、押しっぱなしにする入力の違う写しを並行して走らせます。
 
 | 引数 | 内容 |
 |---|---|
@@ -359,9 +372,9 @@ stdio対応のMCPクライアントから、次のように起動します。初
 - 68000 に無い形と、ライン A / ライン F（IOCS / DOS コール）は `DC.W $ff09` のように出します。コール名には変換しません。
 - 読み出しに副作用はありません。I/O レジスタの番地を指定しても機器の状態は変わりません（`arcl_read_mem` も同じです）。
 
-正確な公開ツールと引数は接続先の `tools/list` で確認できます。通常保存は0〜9の10スロット、名前付きsnapshotは最大32件、rewindは8件です。これらはメモリ上の保存で、終了後のファイル再開には対応していません。
+正確な公開ツールと引数は接続先の `tools/list` で確認できます。`arcl_save_state` はファイル（名前付きスロットか `path`）に書くので、終了後も続きから再開できます。名前付き snapshot（`arcl_snapshot`、最大32件）と rewind（8件）はメモリ上だけの保存です。
 
-成功した復元は一時停止し、古いホスト入力・再生待ち音声・派生画面を無効にします。保存済みMFPキューとジョイパッド値は機械状態として復元します。新しい画面が必要な場合は次のフレームを実行してください。ステートはフレームの境目から続けるので、ブレークポイントでフレームの途中に止まっているときに保存したものは、復元するとそのフレームの頭から進みます。
+成功した復元は一時停止し、古いホスト入力と再生待ち音声を捨てます。保存済みMFPキューとジョイパッド値は機械状態として復元します。復元の直後の `arcl_screenshot` は、戻した VRAM から画面を描き直します。ステートはフレームの境目から続けるので、ブレークポイントでフレームの途中に止まっているときに保存したものは、復元するとそのフレームの頭から進みます。
 
 ## コマンドライン
 
@@ -379,6 +392,8 @@ arcl_windows_x68k_goose.exe [options] [disk-image]
 | `--no-disk` | 保存済み媒体を無視して空で起動 |
 | `--mcp` | ARCL MCPを有効化。GUI設定は不使用 |
 | `--mcp-layers LIST` | 公開するレイヤー。例: `all`、`l0,l1,l2` |
+| `--arcl-state-dir DIR` | ARCL の名前付きスロットのフォルダ。初期値は実行ファイルの隣の `arcl-state` |
+| `--arcl-allow-root DIR` | ARCL の `path` で読み書きしてよいフォルダ。繰り返し指定できる（8 個まで）。初期値は作業フォルダ |
 | `--no-window` | ウィンドウを開かない。GUI設定は不使用 |
 | `--frames N` | 通常実行をNフレームで終了。ARCLでは使用しない |
 | `--dump-frame PATH` | 通常実行のBMP保存先。拡張子は `.bmp` を推奨 |

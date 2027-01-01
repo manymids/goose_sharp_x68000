@@ -263,15 +263,28 @@ The layers exposed by default are L0 and L1. To use debugging, device observatio
 | Execution control | `arcl_status`, `arcl_run`, `arcl_pause`, `arcl_resume`, `arcl_reset` |
 | Input / Display (L0) | `arcl_key`, `arcl_type`, `arcl_joypad`, `arcl_mouse`, `arcl_clear_input`, `arcl_input_state`, `arcl_input_macro`, `arcl_screenshot` |
 | Console (L1) | `arcl_console_read`, `arcl_command`, `arcl_mount` |
-| Debugging (L2) | `arcl_registers`, `arcl_read_mem`, `arcl_write_mem`, `arcl_step`, `arcl_breakpoint`, `arcl_disasm`, `arcl_run_ahead` |
+| Debugging (L2) | `arcl_registers`, `arcl_read_mem`, `arcl_write_mem`, `arcl_step`, `arcl_breakpoint`, `arcl_disasm`, `x68k_run_ahead` |
 | Device observation (L3) | `arcl_video`, `arcl_irq`, `arcl_dma`, `arcl_vram`, `x68k_opm`, `x68k_n3d` |
-| Save state | `arcl_save_state`, `arcl_load_state` (with `path`, save to / restore from a file), `arcl_snapshot` / `arcl_rewind` (L4) |
+| Save state | `arcl_save_state`, `arcl_load_state` (named slots kept as files, or `path`), `arcl_snapshot` / `arcl_rewind` (L4, in memory) |
+
+### ARCL common spec v0.6 (unified profile)
+
+The server follows chapter 12 of `arcl_common_spec.md` (v0.6); `arcl_status` returns `arcl_spec: "0.6"`. In short:
+
+- **Replies.** Success: `content` holds image blocks (if any) and one text block with the payload JSON, and `structuredContent` holds the same payload. A tool failure is `isError: true` with `{"error": {"code", "message"}, ...}`; codes are `bad_argument`, `unknown_key`, `layer_disabled`, `limit_exceeded`, `unsupported`, `not_found`, `path_denied`, `busy`, `internal`. Every reply, errors included, carries `machine` (`"x68k"`), `frame`, `state` and `running`.
+- **Protocol errors.** An unknown tool, a tool whose layer is not enabled, and an argument of the wrong type (e.g. `"frames": "3"`) are JSON-RPC `-32602`. A line that is not JSON gets `-32700` with `id: null`, and the server carries on with the next line.
+- **Addresses.** A JSON integer, or a hex string with `0x`, `$` or a trailing `h` (`"0x2000"`, `"$2000"`, `"2000h"`). A bare string such as `"2000"` is `bad_argument` (it used to be read as decimal, or as hex when it had a-f). Output addresses are `"0x"` + lower-case hex. Bytes are `data` (lower-case hex) for both `arcl_read_mem` and `arcl_write_mem` (`data_hex` still works for writing).
+- **Save states.** `slot` is a name (`[A-Za-z0-9_-]`, 1-64 characters) kept as `<slot>.x68s` in the state folder (`--arcl-state-dir DIR`; default `arcl-state` beside the executable). It survives the process; the same name is overwritten. Or give `path` (inside an `--arcl-allow-root` folder) instead. The reply has `slot` and `path`. The old integer slots 0-9 are read as the names `"0"`-`"9"` (and are now files too); with no argument the name is `"0"`.
+- **Host files.** The tools that take a `path` (`arcl_screenshot`, `arcl_audio_record`, `arcl_save_state` / `arcl_load_state`, `arcl_mount`, `arcl_host_dir`, `x68k_run_ahead`) can only touch the folders given with `--arcl-allow-root DIR` (repeatable); anything else is `path_denied`. Without the option that is the working directory only. Relative paths start at the first folder, and the `path` in the reply is absolute.
+- **Input.** Key and button names are case-insensitive and replies use lower case (`enter` → `return`, `esc` → `escape`, `del` → `delete`, `ins` → `insert`, `bs` → `backspace`). A `tap` of `arcl_key`, `arcl_joypad` and `arcl_mouse` advances exactly `frames` frames. `arcl_mouse` has `action: tap`; `arcl_type` replies `typed` and `dropped` (characters with no key are skipped).
+- **`arcl_input_macro`.** Steps are `{"tool": "arcl_key", "args": {...}}` (the old `{"op": "key", ...}` still works). All steps are checked first; the reply has `steps_completed`, `frames_used`, `results` (each step's reply) and, on failure, `failed_step` and `error`.
+- **Renamed.** `arcl_run_ahead` is not a common verb, so it is listed as `x68k_run_ahead`; the old name can still be called.
 
 A state file is about 16 MB plus the size of the inserted FD/HDD images (about 56 MB with a 40 MB HDD). It contains the media, so loading one needs no disk image. It can be read only by the build that wrote it. A damaged file, or one from another version, is refused with a reason and leaves the machine untouched.
 
 ### `arcl_screenshot`
 
-The arguments and the response are the same as in `arcl_windows_x68k`.
+The picture is an MCP image block (`{"type":"image","mimeType":"image/png","data":...}`). It also works right after `arcl_load_state` (the frame is redrawn from VRAM).
 
 | Argument | Meaning |
 |---|---|
@@ -279,48 +292,48 @@ The arguments and the response are the same as in `arcl_windows_x68k`.
 | `scale` | Integer magnification (1 to 16). Nearest neighbour only, so no colors are made up. Up to 480,000 pixels after scaling |
 | `grid` | Draws magenta lines every `grid` dots of the source screen (needs `scale` 2 or more) |
 | `path` | Writes a file: PNG if it ends in `.png`, otherwise BMP |
-| `inline` | Puts the PNG, base64-encoded, in the response's `image_png_base64`. Default `true` |
+| `inline` | Returns the PNG as an image block. Default `true`; `false` returns no picture |
 
-The response has `source_width` / `source_height` (the source screen), `x` `y` `w` `h` `scale`, `width` / `height` (the output size), `path` and `image_png_base64`. Without `path`, no file is written. The `screenshot` step of `arcl_input_macro` takes the same arguments, and its result goes in that step's `result`.
+The payload has `source_width` / `source_height` (the source screen), `x` `y` `w` `h` `scale`, `width` / `height` (the output size) and `path`. The `image_png_base64` field of v0.5 is gone (the image block replaces it). Without `path`, no file is written. An `arcl_screenshot` step of `arcl_input_macro` puts its image block in the macro's reply.
 
 ### `arcl_run` and `arcl_breakpoint`
 
-Besides `frames` (default 1), `arcl_run` takes `until_break` (L2) and `text_match` (L1), as in `arcl_windows_x68k`. With `until_break: true` it stops when a breakpoint fires, and with `text_match` when that text appears on the console; `stop_reason` is then `breakpoint` (with what fired in `breakpoint`) or `text_match` (with the line in `matched_line`). Without `until_break`, breakpoints don't stop anything (`arcl_resume` and the GUI don't stop either).
+Besides `frames` (default 1), `arcl_run` takes `until_break` (L2) and `text_match` (L1), as in `arcl_windows_x68k`. With `until_break: true` it stops when a breakpoint fires, and with `text_match` when that text newly appears on the console after the call (text already on screen does not count); `stop_reason` is then `breakpoint` (with what fired in `break`: `id` `type` `pc` `address` `size` `value` `is_write` and a one-sentence `description`; for a read or write, `address` / `size` / `value` are the whole access and `hit_address` the first byte inside the watched range; the same object is also under the old name `breakpoint`) or `text_match` (with the line in `matched_line`). Without `until_break`, breakpoints don't stop anything (`arcl_resume` and the GUI don't stop either).
 
 `arcl_breakpoint` holds up to 8 breakpoints and watchpoints.
 
 | `action` | Meaning |
 |---|---|
 | `add` | `type` (`exec` / `read` / `write` / `access`), `address`, `length` (default 1). Returns an `id` |
-| `remove` | `bp_id` set to the id that `add` returned |
+| `remove` | `id` set to the id that `add` returned (`bp_id` still works) |
 | `clear` / `list` | Remove all / list them |
 
-`exec` stops before the instruction at an address in the range runs; `read` / `write` / `access` stop after the instruction during which the CPU or DMA touched the range (instruction fetches don't count). `arcl_windows_x68k` can only stop between frames; this version stops at the instruction, and when it stops mid-frame, the next `arcl_run` carries on from there. Without `action`, it adds an `exec` at `address` (default: the PC), this version's original form. Copies made by `arcl_run_ahead` stop at breakpoints even without `until_break`. Saving and restoring state leaves the table alone.
+`exec` stops before the instruction at an address in the range runs; `read` / `write` / `access` stop after the instruction during which the CPU or DMA touched the range (instruction fetches don't count). `arcl_windows_x68k` can only stop between frames; this version stops at the instruction, and when it stops mid-frame, the next `arcl_run` carries on from there. Without `action`, it adds an `exec` at `address` (default: the PC), this version's original form. Copies made by `x68k_run_ahead` stop at breakpoints even without `until_break`. Saving and restoring state leaves the table alone.
 
 ### `arcl_mouse`, `arcl_input_state`, `arcl_audio_record`
 
-- `arcl_mouse` takes the `arcl_windows_x68k` form (`action` `move` with `dx` `dy`, or `press` / `release` with `button` `left` or `right`). Without `action` it takes this version's original form (`dx` `dy`, and `left` / `right` set to 0 or 1). The `mouse` step of `arcl_input_macro` is the same.
+- `arcl_mouse` takes `action` `move` with `dx` `dy` (does not advance time), `press` / `release` with `button` `left` or `right`, or `tap` (press, advance `frames`, release). Without `action` it still takes this version's original form (`dx` `dy`, and `left` / `right` set to 0 or 1).
 - `arcl_input_state` returns every held key by its `arcl_key` name, and the mouse buttons and the motion not yet delivered. `arcl_clear_input` also releases the mouse buttons and drops that motion.
-- `arcl_audio_record`'s `stop` also returns `seconds` and `rms`, and with `inline: true` puts the WAV, base64-encoded, in `audio_wav_base64` (up to 2 MB, about 12 seconds; longer recordings return `inline_omitted`, so use `path`).
+- `arcl_audio_record` takes `frames` (1-3600): it records while advancing that many frames and returns `frames_used` `peak` `rms` `silent` `first_sound_sample` (`null` when silent) `rate` `samples`, and `path` when given (WAV). The old `action` `start` / `stop` / `status` form still works: its `stop` also returns `seconds` and `rms`, and with `inline: true` puts the WAV, base64-encoded, in `audio_wav_base64` (up to 2 MB, about 12 seconds; longer recordings return `inline_omitted`, so use `path`).
 
 ### Key names for `arcl_key`
 
 | Kind | Names |
 |---|---|
 | Alphanumeric | `a`-`z`, `0`-`9` |
-| Basic | `space`, `return` (`enter`), `tab`, `backspace`, `escape` |
+| Basic | `space`, `return` (`enter`), `tab`, `backspace` (`bs`), `escape` (`esc`) |
 | Cursor | `up`, `down`, `left`, `right` |
 | Modifiers | `shift` (`lshift`), `ctrl`, `opt1`, `opt2` |
 | Function | `f1`-`f10`, `xf1`-`xf5` |
-| Editing | `home`, `del` (`delete`), `ins` (`insert`), `rollup`, `rolldown`, `undo`, `clr` |
+| Editing | `home`, `delete` (`del`), `insert` (`ins`), `rollup`, `rolldown`, `undo`, `clr` |
 | Mode | `caps`, `kana`, `romaji`, `code`, `hiragana`, `zenkaku` |
 | Other | `help`, `break`, `copy` |
 
-`f12` and `scrolllock` are bound to emulator functions, so they are refused with an error instead of being sent. Symbols can be entered as characters with `arcl_type`, which covers every printable ASCII character.
+Names are case-insensitive; replies and `arcl_input_state` use the first name of each row. `f12` and `scrolllock` are bound to emulator functions, so they are refused with an error instead of being sent. Symbols can be entered as characters with `arcl_type`, which covers every printable ASCII character.
 
-### `arcl_run_ahead`
+### `x68k_run_ahead`
 
-Runs copies of the machine ahead on worker threads and returns only the results. The machine itself (registers, memory, screen, sound, frame number) does not change. With `variants`, copies holding different inputs run in parallel.
+(Called `arcl_run_ahead` up to v0.5; that name still works but is not listed.) Runs copies of the machine ahead on worker threads and returns only the results. The machine itself (registers, memory, screen, sound, frame number) does not change. With `variants`, copies holding different inputs run in parallel.
 
 | Argument | Meaning |
 |---|---|
@@ -359,9 +372,9 @@ In the response, `address` / `opcode` / `text` / `length` describe the first ins
 - Forms the 68000 does not have, and line A / line F words (IOCS / DOS calls), are shown as `DC.W $ff09`. Call names are not decoded.
 - Reading has no side effects: disassembling an I/O register address does not disturb the device. The same holds for `arcl_read_mem`.
 
-Check the exact set of exposed tools and their arguments via `tools/list` on the connection. Regular save states use 10 slots numbered 0–9, named snapshots allow up to 32 entries, and rewind holds 8 entries. These are all in-memory saves and do not support resuming from a file after the process has exited.
+Check the exact set of exposed tools and their arguments via `tools/list` on the connection. `arcl_save_state` writes a file (named slot or `path`), so a state can be resumed after the process has exited. Named snapshots (`arcl_snapshot`, up to 32) and rewind (8 entries) are in-memory only.
 
-A successful restore pauses execution and invalidates stale host input, pending audio playback, and any derived screen output. The saved MFP queue and joypad values are restored as part of the machine state. If you need a fresh screen, execute the next frame. States resume at a frame boundary, so a state saved while stopped mid-frame at a breakpoint restarts that frame from its start when restored.
+A successful restore pauses execution and invalidates stale host input and pending audio playback. The saved MFP queue and joypad values are restored as part of the machine state. `arcl_screenshot` right after a restore redraws the frame from the restored VRAM. States resume at a frame boundary, so a state saved while stopped mid-frame at a breakpoint restarts that frame from its start when restored.
 
 ## Command line
 
@@ -379,6 +392,8 @@ arcl_windows_x68k_goose.exe [options] [disk-image]
 | `--no-disk` | Ignore saved media and boot empty |
 | `--mcp` | Enable the ARCL MCP server. GUI settings are not used |
 | `--mcp-layers LIST` | Layers to expose. e.g. `all`, `l0,l1,l2` |
+| `--arcl-state-dir DIR` | Folder of the ARCL named save slots. Default `arcl-state` beside the executable |
+| `--arcl-allow-root DIR` | Folder that ARCL `path` arguments may read and write. Repeatable (up to 8). Default is the working directory |
 | `--no-window` | Don't open a window. GUI settings are not used |
 | `--frames N` | End regular execution after N frames. Not used with ARCL |
 | `--dump-frame PATH` | Destination for the BMP screenshot during regular execution. The `.bmp` extension is recommended |

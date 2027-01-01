@@ -34,6 +34,9 @@ fn print_help() {
         "  --no-disk            Ignore all remembered GUI media; start empty\n",
         "  --mcp                ARCL MCP over stdio; ignores GUI preferences\n",
         "  --mcp-layers LIST    l0,l1,l2,l3,l4 or all (default: l0,l1)\n",
+        "  --arcl-state-dir DIR Folder of the ARCL named save slots (default: arcl-state beside the executable)\n",
+        "  --arcl-allow-root DIR  Folder that ARCL path arguments may use; repeatable, up to 8 (default: the working\n",
+        "                       directory)\n",
         "  --no-window          Headless; ignores GUI preferences\n",
         "  --frames N           Stop after N frames (non-MCP)\n",
         "  --dump-frame PATH    Write a BMP screenshot (non-MCP)\n",
@@ -316,7 +319,8 @@ fn run_mcp(emu: X68kEmulator&, want_window: bool, screen_w: i32, screen_h: i32, 
             let now_us = win32_ui_get_time_us();
             if now_us < target_us { continue; }
             session::follow_host_clock(emu);
-            session::run_frame(emu);
+            // 仕様 12.3: 自由実行中のブレークポイント・watchpoint の命中で止める
+            session::run_free_frame(emu);
             if window_ok && win32_ui_is_open() { win32_ui_render_fb(); }
             let frame_period_us: u64 = (emu::frame_cycles10(emu.mmu) / 10) as u64;
             target_us += frame_period_us;
@@ -428,6 +432,10 @@ fn main() {
     if problem.len > 0 { launch_error(problem); }
     if opt.help { print_help(); return; }
     if opt.layers >= 0 { mcp::set_layers(opt.layers); }
+    if opt.state_dir.len > 0 { mcp::set_state_dir(opt.state_dir[..]); }
+    for root in opt.allow_roots {
+        if !mcp::add_allow_root(root[..]) { launch_error(str("--arcl-allow-root: no such folder: ", root, "\n")); }
+    }
 
     let mcp_mode = opt.mcp_mode;
     let no_window = opt.no_window;

@@ -96,6 +96,32 @@ int c_full_path(X68kByteView path_bytes, uint8_t *out, int cap) {
     return (int)strlen((const char *)out);
 }
 
+static bool is_sep_w(wchar_t c) { return c == L'\\' || c == L'/'; }
+
+int c_path_in_root(X68kByteView path_bytes, X68kByteView root_bytes, uint8_t *out, int cap) {
+    char path[PATH_CAP], root[PATH_CAP];
+    wchar_t wide[MAX_PATH], wroot[MAX_PATH], root_full[MAX_PATH], joined[MAX_PATH * 2], full[MAX_PATH];
+    DWORD n, rn, attr;
+    if (!out || cap < 1) return 0;
+    bind_path(path_bytes.data, (int)path_bytes.len, path, PATH_CAP);
+    bind_path(root_bytes.data, (int)root_bytes.len, root, PATH_CAP);
+    if (!path[0] || !path_to_wide(path, wide, MAX_PATH) || !root[0] || !path_to_wide(root, wroot, MAX_PATH)) return 0;
+    rn = GetFullPathNameW(wroot, MAX_PATH, root_full, NULL);
+    if (!rn || rn >= MAX_PATH) return 0;
+    attr = GetFileAttributesW(root_full);
+    if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY)) return 0;
+    while (rn > 0 && is_sep_w(root_full[rn - 1])) root_full[--rn] = 0;
+    if (is_sep_w(wide[0]) || wide[1] == L':') _snwprintf_s(joined, MAX_PATH * 2, _TRUNCATE, L"%ls", wide);
+    else _snwprintf_s(joined, MAX_PATH * 2, _TRUNCATE, L"%ls\\%ls", root_full, wide);
+    /* Folds "." and ".." too, so what is compared is the place that will be opened. */
+    n = GetFullPathNameW(joined, MAX_PATH, full, NULL);
+    if (!n || n >= MAX_PATH) return 0;
+    if (n < rn || CompareStringOrdinal(full, (int)rn, root_full, (int)rn, TRUE) != CSTR_EQUAL) return -1;
+    if (full[rn] && !is_sep_w(full[rn])) return -1;
+    if (!path_from_wide(full, (char *)out, cap)) return 0;
+    return 1;
+}
+
 int c_ansi_to_utf8(X68kByteView text, uint8_t *out, int cap) {
     char in[PATH_CAP];
     wchar_t wide[MAX_PATH];

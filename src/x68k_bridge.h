@@ -58,6 +58,9 @@ int c_set_run_ahead(int frames);
 int c_get_run_ahead(void);
 int c_gui_take_settings_changes(int32_t *width);
 int c_full_path(X68kByteView path, uint8_t *out, int cap);
+/* The absolute path of `path` (relative ones start at `root`) in `out`, if it is `root` or inside
+ * it. Returns 1, 0 when the path cannot be resolved (or root is no folder), -1 when outside. */
+int c_path_in_root(X68kByteView path, X68kByteView root, uint8_t *out, int cap);
 int c_ansi_to_utf8(X68kByteView text, uint8_t *out, int cap);
 void c_startup_error(void);
 
