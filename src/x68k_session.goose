@@ -16,7 +16,12 @@ fn follow_host_clock(emu: X68kEmulator&) {
     emu.clock_mhz = c_get_cpu_mhz();
 }
 
+// 仕様 12.3: 自由実行 (arcl_resume) がブレークポイント・watchpoint で止まった。
+// 当たったものは g_break_hit にある。時間を進める操作で消える。
+var ::g_free_run_break = false;
+
 fn run_frame(emu: X68kEmulator&) {
+    g_free_run_break = false;
     emu.run_frame();
     emu.present();
     let s .= emu.session;
@@ -25,6 +30,19 @@ fn run_frame(emu: X68kEmulator&) {
     guard state::capture(emu, STATE_REWIND, s.rewind_next) else { return; }
     s.rewind_next = (s.rewind_next + 1) % REWIND_SLOTS;
     if s.rewind_count < REWIND_SLOTS { s.rewind_count += 1; }
+}
+
+// 自由実行の 1 フレーム。ブレークポイント・watchpoint に当たったらデバッガと同じく止める
+// (is_paused にし、g_free_run_break を立てる。フレームの残りは次に進めたときに続ける)。
+fn run_free_frame(emu: X68kEmulator&) {
+    g_break_hit = BreakHit {};
+    emu.break_stop = brk::any();
+    run_frame(emu);
+    emu.break_stop = false;
+    if emu.hit_break {
+        emu.is_paused = true;
+        g_free_run_break = true;
+    }
 }
 
 // frames フレーム進める。until_break ならブレークポイントに当たったところで止める
@@ -67,6 +85,7 @@ fn pause(emu: X68kEmulator&, now: u64) {
 }
 
 fn resume(emu: X68kEmulator&, now: u64) {
+    g_free_run_break = false;
     if emu.is_paused {
         emu.session.speed_live = true;
         emu.session.speed_start_ms = now;
@@ -86,7 +105,10 @@ fn speed(emu: X68kEmulator&, now: u64) -> i32, i32, bool {
     return 0, 0, false;
 }
 
-fn reset(emu: X68kEmulator&) { emu.reset(); }
+fn reset(emu: X68kEmulator&) {
+    g_free_run_break = false;
+    emu.reset();
+}
 
 fn save(emu: X68kEmulator&, slot: i32) -> bool {
     guard state::capture(emu, STATE_SLOT, slot) else { return false; }
@@ -95,6 +117,7 @@ fn save(emu: X68kEmulator&, slot: i32) -> bool {
 }
 
 fn load(emu: X68kEmulator&, slot: i32) -> bool {
+    g_free_run_break = false;
     return state::restore(emu, STATE_SLOT, slot);
 }
 

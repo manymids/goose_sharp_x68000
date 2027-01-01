@@ -304,7 +304,8 @@ fn run_mcp(emu: X68kEmulator&, want_window: bool, screen_w: i32, screen_h: i32, 
 
         if !emu.is_paused {
             session::follow_host_clock(emu);
-            session::run_frame(emu);
+            // 仕様 12.3: 自由実行中のブレークポイント・watchpoint の命中で止める
+            session::run_free_frame(emu);
             if window_ok && win32_ui_is_open() { win32_ui_render_fb(); }
             win32_ui_sleep(1);
         }

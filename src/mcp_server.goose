@@ -545,6 +545,8 @@ fn status_object(emu: X68kEmulator&, obj: u8[>..]&) {
     json_append_quoted(obj, state_dir());
     obj.append(",");
     append_common(obj, emu);
+    // 仕様 12.3: 自由実行 (arcl_resume) がブレークで止まったら、次に時間を進めるまで break を返す。
+    if g_free_run_break { append_break(obj); }
     obj.append("}");
 }
 
@@ -608,6 +610,8 @@ fn control_call(emu: X68kEmulator&, tool_name: const u8[:], args: const u8[:], i
         var obj: u8[>..] = [];
         obj.append("{\"status\":\"paused\",");
         append_common(obj, emu);
+        // 仕様 12.3: 自由実行がブレークで止まっていれば、その命中を break で返す。
+        if g_free_run_break { append_break(obj); }
         obj.append("}");
         write_object(emu, id_buf, obj);
         return true;
@@ -641,6 +645,7 @@ fn control_call(emu: X68kEmulator&, tool_name: const u8[:], args: const u8[:], i
     }
 
     if tool_name == "arcl_step" {
+        g_free_run_break = false;
         let pc_before = emu.cpu.pc;
         let cycles = emu.step();
         var before_str: u8[>..] = []; hex_u32(pc_before, before_str);
@@ -1554,7 +1559,7 @@ fn tools_list(id_buf: const u8[:]) {
     resp.append("{\"name\":\"arcl_pause\",\"description\":\"Common (arcl). Pause continuous emulation (started by arcl_resume).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}");
     if !first { resp.append(","); }
     first = false;
-    resp.append("{\"name\":\"arcl_resume\",\"description\":\"Common (arcl). Run the machine continuously in real time until arcl_pause or a tool that advances frames.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}");
+    resp.append("{\"name\":\"arcl_resume\",\"description\":\"Common (arcl). Run the machine continuously in real time until arcl_pause, a tool that advances frames, or a breakpoint or watchpoint hit (the machine then stays paused and arcl_status and arcl_pause carry the hit as break).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}");
     if !first { resp.append(","); }
     first = false;
     resp.append("{\"name\":\"arcl_status\",\"description\":\"Common (arcl). Machine status: arcl_spec, server, layers, fps (of the real machine), screen {width,height}, features, cpu and state_dir, plus the common fields.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}");
