@@ -289,6 +289,10 @@ fn run_mcp(emu: X68kEmulator&, want_window: bool, screen_w: i32, screen_h: i32, 
 
     var io_buf: u8[65536] = [0; 65536];
     var is_running = true;
+    // arcl_resume は実時間相当で走る (ARCL 共通仕様の連続実行)。1 フレームは CRTC の設定の長さで、
+    // 次のフレームの時刻まで MCP の入力を待ちながら眠る。3 フレーム以上遅れたら追いかけない。
+    var was_paused = true;
+    var target_us: u64 = 0;
     while is_running {
         if window_ok && win32_ui_is_open() {
             win32_ui_poll();
@@ -296,16 +300,27 @@ fn run_mcp(emu: X68kEmulator&, want_window: bool, screen_w: i32, screen_h: i32, 
             if reset_requested(emu, false) { mcp::reset(emu); }
         }
 
-        let wait_ms: i32 = if emu.is_paused { 20 } else { 0 };
+        var wait_ms: i32 = 20;
+        if !emu.is_paused {
+            let now_us = win32_ui_get_time_us();
+            if was_paused { target_us = now_us; was_paused = false; }
+            wait_ms = if target_us > now_us { ((target_us - now_us + 999) / 1000) as i32 } else { 0 };
+        } else {
+            was_paused = true;
+        }
         let read_len = c_io_poll_line(io_buf[0], 65536, wait_ms);
         if read_len < 0 { break; }
-        if read_len > 0 { mcp::dispatch(emu, io_buf[..read_len], is_running); }
+        if read_len > 0 { mcp::dispatch(emu, io_buf[..read_len], is_running); continue; }
 
-        if !emu.is_paused {
+        if !emu.is_paused && !was_paused {
+            let now_us = win32_ui_get_time_us();
+            if now_us < target_us { continue; }
             session::follow_host_clock(emu);
             session::run_frame(emu);
             if window_ok && win32_ui_is_open() { win32_ui_render_fb(); }
-            win32_ui_sleep(1);
+            let frame_period_us: u64 = (emu::frame_cycles10(emu.mmu) / 10) as u64;
+            target_us += frame_period_us;
+            if now_us > target_us + frame_period_us * 3 { target_us = now_us; }
         }
     }
 
