@@ -259,7 +259,10 @@ fn advance_clock(emu: X68kEmulator&, cycles: i32) {
     // MFP タイマ進行 (CPUクロックに関わらず実時間4MHz基準で進める: px68k WinX68k_Exec 準拠)
     let mhz = if emu.clock_mhz > 0 { emu.clock_mhz } else { 10 };
     emu.clk_used += cycles * 10;
-    let usedclk = emu.clk_used / mhz;
+    // The sum is never negative and fits 32 bits: an unsigned 32-bit division
+    // gives the same quotient and costs the host less than the 64-bit one that
+    // a signed i32 division compiled to (this runs once per instruction).
+    let usedclk = if emu.clk_used >= 0 && mhz > 0 { ((emu.clk_used as u32) / (mhz as u32)) as i32 } else { emu.clk_used / mhz };
     emu.clk_used -= usedclk * mhz;
     if usedclk > 0 {
         emu.mmu.mfp.step_timers(usedclk);
