@@ -64,7 +64,7 @@ X68030 の正本を XEiJ にしたので、次の点は arcl の Musashi と合�
 
 ## 68060（2027-01-02）
 
-`--cpu 68060` のコア（`src/m60_ops.goose`、`src/m60_tables.goose`）は、windows_x68k_mcp（px68k 系）の Musashi 4.60 を 68060 へ広げたもの（`M68K_EMULATE_060=1`）と比べています。比べる相手は普通の 68060（FPU なし、MMU なし）で、060turbo の設定（MMU、FPU、ローカルメモリ）は対象外です。
+`--cpu 68060` のコア（`src/m60_ops.goose`、`src/m60_tables.goose`）は、windows_x68k_mcp（px68k 系）の Musashi 4.60 を 68060 へ広げたもの（`M68K_EMULATE_060=1`）と比べています。比べる相手は普通の 68060（FPU なし、MMU なし）と、060turbo の設定（FPU あり、MMU あり。下の節）です。ローカルメモリは照合の対象外です（`test_core` で確かめます）。
 
 ```sh
 MCP=/path/to/windows_x68k_mcp sh tools/m30/oracle/build60.sh      # tools/m30/oracle/out60/ に m60, m40, m30, opmap30.txt, opmap60.txt, cyc040.bin, cyc060.bin
@@ -86,4 +86,24 @@ M60=1 ORACLE=tools/m30/oracle/out60/m60 OPMAP=tools/m30/oracle/out60/opmap60.txt
 - MOVEC は番号を調べてから特権を調べ、68060 のレジスタごとに書けるビットを絞ります。PCR は ID とリビジョンが変わらず、bit 1 と bit 0 と bit 6 だけ書けます。
 - RTE はフォーマット 0/1/2/3/4 を受け、それ以外はフォーマットエラー。奇数の PC はフォーマット 2 のアドレスエラー。
 - SR に M と T0 はなく、トレースは T1（ベクタ 9、フォーマット 2）。例外のあと最初の命令を動かすまで割り込みを待たせます。
-- サイクル数は Musashi の 68060 の表（68040 の表の 0 を 4 にしたもの）で、実機とは合いません。
+- サイクル数は比べません。Musashi の 68060 の表は 68040 の表の 0 を 4 にしたものなので、goose は MC68060 User's Manual（M68060UM/AD Rev.1、1994）の 10 章の表から取っています（`gen_m60_cycles.py`、書き写した表は `mc68060um_timing_notes.md`）。1命令ずつ発行する前提で、スーパースカラーと分岐キャッシュは入れていません。`test_core` でマニュアルの値 31 個を確かめています。
+
+### 060turbo の FPU と MMU（`M60F=1`）
+
+`M60F=1` は 060turbo の設定（FPU あり、MMU あり）で、照合プログラムは `build60.sh` の `m60f`（`fpu060_helper` と `m68k060_mmu.c` を一緒にビルドし、MMU は試験用のバスを使う）、Goose の試験プログラムは `--m60f` です。
+
+```sh
+M60F=1 MMU=0.5 FAULT=0.3 IRQ=0.2 TRACE=0.3 ORACLE=tools/m30/oracle/out60/m60f OPMAP=tools/m30/oracle/out60/opmap60.txt python3 tools/m30/t_m30.py 10000 4
+M60F=1 MMU=0.3 ORACLE=tools/m30/oracle/out60/m60f python3 tools/m30/t_m40_fpu.py 5000 11
+```
+
+結果（2027-01-02）: 整数と MMU を混ぜた約 3 万件（`MMU=0.5 FAULT=0.3 IRQ=0.2 TRACE=0.3`、種 4〜6）で差 0、FPU の約 1.5 万件（種 11〜13）で差 0。FPU だけで MMU なし（`MMU=0`）の 4 万件では、単精度の非正規化数を割る FSDIV の 1 件だけ違います（照合側の飛び先の PC が違う。未解決）。普通の 68060 と 68040、68030 は、この変更の前と約 2 万件ずつ比べて差 0 です。
+
+既知の違い（数には入れない）:
+
+- **照合側の止まり方:** Musashi060 の FPU は、試験用のバスのメモリを RAM と見なさないので、やり直せない読み書きで PC を命令の先頭に置いたまま止まります（"unsafe replay"）。goose はアクセスエラーにします。`t_m30.py` は F ラインの命令で照合側の PC が入力のままなら「FPU fault, Musashi060 fail-stop」として数えます。
+- **MOVE16:** goose は 4 回に分けて番地を引き、Musashi060 は 1 回です（試験には出ていません）。
+- **FSLW:** RW と LK は命令ごとの表（`gen_m60_tables.py` が Musashi060 の命令の名前から作る `g_rmwtab60`）で入れます。メモリ間接の番地を読むときは読み書きの印を落とします。
+
+照合で直した主な点: 奇数 PC のアドレスエラーとその積み込みでの失敗、読み書き（RMW）の表、ビットフィールドの読み書き、PLPA の結果、トレースのフレームでの失敗、割り込みの前の状態の控え、FPU の例外フレームでの二重の失敗（止まる）。照合プログラムの側でも、試験ごとに MMU の控え（`dar_save`、`mmu060_sr_save`、`ppc`）を入れ直すようにしました（前の試験の値が残っていたため）。
+

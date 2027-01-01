@@ -10,6 +10,23 @@
 //   1 = Round toward Zero (RZ)
 //   2 = Round toward -Infinity (RM)
 //   3 = Round toward +Infinity (RP)
+//
+// The 68060 (060turbo) parts, used only while g_nan68k is set (round_pack_68k, overflow_68k, the 68K NaN
+// and the flag handling), are derivative work: they follow the SOFTFLOAT_68K code of the SoftFloat in
+// windows_x68k_mcp's fpu060_helper (QEMU / Hatari SoftFloat, derived from SoftFloat Release 2a by
+// John R. Hauser; GPL-2.0-or-later with SoftFloat-2a parts), rewritten in Goose. Notice for those parts:
+//
+//   This work is derived from the SoftFloat IEC/IEEE Floating-point Arithmetic Package, Release 2a,
+//   written by John R. Hauser.
+//   THIS SOFTWARE IS DISTRIBUTED AS IS, FOR FREE. Although reasonable effort has been made to avoid it,
+//   THIS SOFTWARE MAY CONTAIN FAULTS THAT WILL AT TIMES RESULT IN INCORRECT BEHAVIOR. USE OF THIS
+//   SOFTWARE IS RESTRICTED TO PERSONS AND ORGANIZATIONS WHO CAN AND WILL TAKE FULL RESPONSIBILITY FOR
+//   ANY AND ALL LOSSES, COSTS, OR OTHER PROBLEMS ARISING FROM ITS USE.
+//   Derivative works are acceptable, even for commercial purposes, so long as (1) they include
+//   prominent notice that the work is derivative, and (2) they include prominent notice akin to these
+//   four paragraphs for those parts of this code that are retained.
+//
+// The 68040 arithmetic is not affected and contains no SoftFloat code.
 
 namespace sf;
 

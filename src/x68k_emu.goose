@@ -37,10 +37,12 @@ var ::g_machine030: bool = false;
 var ::g_mpu040: bool = false;
 // --cpu 68060: X68030 の機械で CPU を 68060 (FPU なし、MMU なし) にする。g_mpu040 も立つ。
 var ::g_mpu060: bool = false;
+// --cpu 060turbo: 68060 に FPU と MMU を使い、ローカルメモリ ($10000000) と iplrom60.dat を載せる。g_mpu060 も立つ。
+var ::g_turbo060: bool = false;
 
-// 今の機械の CPU の種類 (m30::select_model の番号): 0 は 68030 (と 68000 の機械)、1 は 68040、2 は 68060。
+// 今の機械の CPU の種類 (m30::select_model の番号): 0 は 68030 (と 68000 の機械)、1 は 68040、2 は 68060、3 は 060turbo。
 fn ::cpu_model() -> i32 {
-    return if !g_machine030 { 0 } else if g_mpu060 { 2 } else if g_mpu040 { 1 } else { 0 };
+    return if !g_machine030 { 0 } else if g_turbo060 { 3 } else if g_mpu060 { 2 } else if g_mpu040 { 1 } else { 0 };
 }
 
 

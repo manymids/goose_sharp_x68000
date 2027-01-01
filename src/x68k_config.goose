@@ -53,7 +53,7 @@ fn set_int(key: i32, value: i32) -> bool {
     } else if key == GUI_AHEAD {
         ok = value >= 0 && value <= AHEAD_SHOW_MAX;
     } else if key == GUI_CPU {
-        ok = value == 68000 || value == 68030 || value == 68040 || value == 68060;
+        ok = value == 68000 || value == 68030 || value == 68040 || value == 68060 || value == 60060;   // 60060 は 060turbo
     } else if key == GUI_MERCURY {
         ok = value == 0 || value == 1;
     }

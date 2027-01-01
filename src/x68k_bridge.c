@@ -506,7 +506,7 @@ void c_set_cpu_choice(int choice, int rom30_ok, int switchable) {
 }
 
 void cpu_choice_request(int choice) {
-    if (!g_cpu_switchable || choice < 0 || choice > 3 || choice == g_cpu_choice) return;
+    if (!g_cpu_switchable || choice < 0 || choice > 4 || choice == g_cpu_choice) return;
     if (choice != 0 && !g_cpu30_ok) return;
     g_cpu_request = choice;
 }

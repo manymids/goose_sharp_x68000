@@ -1035,7 +1035,20 @@ fn test_launch_args() {
     o = LaunchOptions {};
     check("args: --cpu 68040 after 68060 drops the 68060", launch::parse(["--cpu", "68060", "--cpu", "68040"], o) == "" && o.machine030 && o.mpu040 && !o.mpu060);
     o = LaunchOptions {};
-    check("args: --cpu rejects other CPUs", launch::parse(["--cpu", "68020"], o) == "--cpu must be 68000, 68030, 68040 or 68060\n");
+    check("args: --cpu rejects other CPUs", launch::parse(["--cpu", "68020"], o) == "--cpu must be 68000, 68030, 68040, 68060 or 060turbo\n");
+    o = LaunchOptions {};
+    check("args: --cpu 060turbo is a 68060 with the board, 16 MB local memory", launch::parse(["--cpu", "060turbo"], o) == ""
+        && o.machine030 && o.mpu040 && o.mpu060 && o.turbo060 && o.local_mb == 16);
+    o = LaunchOptions {};
+    check("args: --local-mem 64 with 060turbo", launch::parse(["--cpu", "060turbo", "--local-mem", "64"], o) == "" && o.local_mb == 64);
+    o = LaunchOptions {};
+    check("args: --local-mem takes 16, 32, 64 or 128", launch::parse(["--cpu", "060turbo", "--local-mem", "48"], o) == "--local-mem must be 16, 32, 64 or 128\n");
+    o = LaunchOptions {};
+    check("args: --local-mem needs 060turbo", launch::parse(["--cpu", "68060", "--local-mem", "32"], o) == "--local-mem needs --cpu 060turbo\n");
+    o = LaunchOptions {};
+    check("args: --ext-mem is not for 060turbo", launch::parse(["--cpu", "060turbo", "--ext-mem"], o) == "--ext-mem cannot be used with --cpu 060turbo (the board has its own local memory)\n");
+    o = LaunchOptions {};
+    check("args: --cpu 68060 after 060turbo drops the board", launch::parse(["--cpu", "060turbo", "--cpu", "68060"], o) == "" && o.mpu060 && !o.turbo060);
     o = LaunchOptions {};
     check("args: --ext-mem needs the X68030", launch::parse(["--ext-mem"], o) == "--ext-mem needs --cpu 68030, 68040 or 68060\n");
     o = LaunchOptions {};
@@ -1693,6 +1706,24 @@ fn test_m30_bus() {
     m30::bus_w32(m, 0x01001000, 0x99AABBCC);
     check("m30 bus: --ext-mem has its own RAM at $01000000", m30::bus_r32(m, 0x01001000) == 0x99AABBCC && m30::bus_r32(m, 0x1000) == 0x55667788);
     g_m30_ext_on = false;
+
+    // 060turbo のローカルメモリ ($10000000、29 ビットの番地で見る)
+    m30_local_setup(16);
+    m30::bus_w32(m, 0x10000100, 0xCAFEF00D);
+    m30::bus_w16(m, 0x10FFFFFE, 0x4E71);
+    m30::bus_w8(m, 0x10000105, 0x5A);
+    check("060turbo: local memory reads back at $10000000", m30::bus_r32(m, 0x10000100) == 0xCAFEF00D
+        && m30::bus_r16(m, 0x10FFFFFE) == 0x4E71 && m30::bus_r8(m, 0x10000105) == 0x5A && !m30::bus_fault(m));
+    check("060turbo: $30000100 is the same local memory (29-bit address)", m30::bus_r32(m, 0x30000100) == 0xCAFEF00D);
+    check("060turbo: a long word that straddles the end of local memory goes byte by byte",
+        { m30::bus_w16(m, 0x10FFFFFE, 0x1234); m30::bus_r16(m, 0x10FFFFFE) == 0x1234 });
+    check("060turbo: local memory does not touch main RAM", m30::bus_r32(m, 0x100) != 0xCAFEF00D);
+    m30_local_setup(32);
+    check("060turbo: 32 MB of local memory reaches $11FFFFFC and starts cleared",
+        { m30::bus_w32(m, 0x11FFFFFC, 0x01020304); m30::bus_r32(m, 0x11FFFFFC) == 0x01020304 && m30::bus_r32(m, 0x10000100) == 0 });
+    m30_local_setup(0);
+    check("060turbo: without the board $10000100 is not local memory", !g_m30_local_on && g_m30_local_mem.len == 0);
+    m30::bus_clear_fault(m);
 
     m.crtc_regs[CRTC_R21_LO] = 0;
     m30::bus_w16(m, 0xE00000, 0x1234);

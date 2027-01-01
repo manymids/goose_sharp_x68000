@@ -30,6 +30,28 @@ let ::ROM30_BYTES = 131072;       // $FC0000-$FDFFFF
 
 var ::g_m30_ext_mem: u8[M30_EXT_BYTES] = [0; M30_EXT_BYTES];
 var ::g_m30_ext_on: bool = false;
+
+// 060turbo のローカルメモリ (ボードの SIMM、$10000000 から 16 / 32 / 64 / 128 MB)。
+// windows_x68k_mcp (px68k の mem_wrap.c) と同じく、番地を 29 ビットにしてから見て、当たらなければ
+// 24 ビットのマザーボードの番地に折り返す。DMA からは見えない (DMAC は 24 ビット)。
+let ::M30_LOCAL_BASE: u32 = 0x10000000;
+var ::g_m30_local_mem: u8[>..] = [];
+var ::g_m30_local_on: bool = false;
+
+// ローカルメモリを mb MB にする (0 で外す)。中身は 0。
+fn ::m30_local_setup(mb: i32) {
+    g_m30_local_mem.clear();
+    g_m30_local_on = mb > 0;
+    if mb > 0 { for _ in (mb as i64) * 1048576 { g_m30_local_mem.push(0); } }
+}
+
+inline fn local_off(a: u32) -> u32 { return (a & 0x1FFFFFFF) - M30_LOCAL_BASE; }
+inline fn local_hit(a: u32) -> bool {
+    return g_m30_local_on && (local_off(a) as i64) < g_m30_local_mem.len;
+}
+inline fn local_in(a: u32, n: u32) -> bool {
+    return g_m30_local_on && (local_off(a) as i64) + (n as i64) <= g_m30_local_mem.len;
+}
 var ::g_rom30: u8[ROM30_BYTES] = [0; ROM30_BYTES];
 
 // 命令の途中で起きたバスの失敗。0 なし、1 バスエラー、2 アドレスエラー。
@@ -92,6 +114,7 @@ fn blocked(m: M68kMMU&, x: u32, write: bool) -> bool {
 
 fn rd_byte(m: M68kMMU&, a: u32) -> u32 {
     if ext_hit(a) { return g_m30_ext_mem[(a - M30_EXT_BASE) as i64]; }
+    if local_hit(a) { return g_m30_local_mem[local_off(a) as i64]; }
     let x = a & 0xFFFFFF;
     if blocked(m, x, false) { return 0; }
     if x < 0xC00000 { return x68k_ram_read(x as! i32); }
@@ -103,6 +126,7 @@ fn rd_byte(m: M68kMMU&, a: u32) -> u32 {
 
 fn wr_byte(m: M68kMMU&, a: u32, v: u32) {
     if ext_hit(a) { g_m30_ext_mem[(a - M30_EXT_BASE) as i64] = (v & 0xFF) as! u8; return; }
+    if local_hit(a) { g_m30_local_mem[local_off(a) as i64] = (v & 0xFF) as! u8; return; }
     let x = a & 0xFFFFFF;
     if blocked(m, x, true) { return; }
     if x < 0xC00000 { x68k_ram_write(x as! i32, (v & 0xFF) as! u8); return; }
@@ -113,7 +137,7 @@ fn wr_byte(m: M68kMMU&, a: u32, v: u32) {
 // 8 ビットの I/O ポート ($E86000-$E9DFFF) への偶数番地のワードの読み書きは、68000 と同じく奇数番地の
 // バイトだけに届く (上のバイトは $FF)。偶数番地のバイトを単独で読み書きしたときだけバスエラーになる。
 inline fn port_word(a: u32) -> bool {
-    return (a & 1) == 0 && !ext_hit(a) && mmu::byte_port(a & 0xFFFFFF);
+    return (a & 1) == 0 && !ext_hit(a) && !local_hit(a) && mmu::byte_port(a & 0xFFFFFF);
 }
 fn rd_word(m: M68kMMU&, a: u32) -> u32 {
     if port_word(a) { return 0xFF00 | rd_byte(m, a + 1); }
@@ -140,6 +164,8 @@ fn bus_r16(m: M68kMMU&, a: u32) -> u32 {
     var v: u32 = 0;
     if g_bus_fault.kind == 0 && in_ram(a, 2) {
         v = x68k_ram_read16(a as! i32);
+    } else if g_bus_fault.kind == 0 && local_in(a, 2) {
+        v = local_rd(a, 2);
     } else {
         v = rd_word(m, a);
     }
@@ -147,10 +173,24 @@ fn bus_r16(m: M68kMMU&, a: u32) -> u32 {
     return v;
 }
 
+// ローカルメモリの速い読み書き (ビッグエンディアン)。
+fn local_rd(a: u32, n: u32) -> u32 {
+    let o = local_off(a) as i64;
+    var v: u32 = 0;
+    for i in n as i64 { v = (v << 8) | g_m30_local_mem[o + i]; }
+    return v;
+}
+fn local_wr(a: u32, n: u32, v: u32) {
+    let o = local_off(a) as i64;
+    for i in n as i64 { g_m30_local_mem[o + i] = ((v >> (((n as i64) - 1 - i) * 8) as u32) & 0xFF) as! u8; }
+}
+
 fn bus_r32(m: M68kMMU&, a: u32) -> u32 {
     var v: u32 = 0;
     if g_bus_fault.kind == 0 && in_ram(a, 4) {
         v = x68k_ram_read32(a as! i32);
+    } else if g_bus_fault.kind == 0 && local_in(a, 4) {
+        v = local_rd(a, 4);
     } else {
         v = rd_word(m, a) << 16;
         v |= rd_word(m, a + 2);
@@ -167,12 +207,14 @@ fn bus_w8(m: M68kMMU&, a: u32, v: u32) {
 fn bus_w16(m: M68kMMU&, a: u32, v: u32) {
     if g_break_watch_on { brk::note(a, 2, v & 0xFFFF, true, m.inst_pc); }
     if g_bus_fault.kind == 0 && in_ram(a, 2) { x68k_ram_write16(a as! i32, (v & 0xFFFF) as! u16); return; }
+    if g_bus_fault.kind == 0 && local_in(a, 2) { local_wr(a, 2, v); return; }
     wr_word(m, a, v);
 }
 
 fn bus_w32(m: M68kMMU&, a: u32, v: u32) {
     if g_break_watch_on { brk::note(a, 4, v, true, m.inst_pc); }
     if g_bus_fault.kind == 0 && in_ram(a, 4) { x68k_ram_write32(a as! i32, v); return; }
+    if g_bus_fault.kind == 0 && local_in(a, 4) { local_wr(a, 4, v); return; }
     wr_word(m, a, v >> 16);
     wr_word(m, a + 2, v);
 }
@@ -180,6 +222,7 @@ fn bus_w32(m: M68kMMU&, a: u32, v: u32) {
 // 命令の読み込み (ウォッチポイントは見ない)。
 fn bus_fetch16(m: M68kMMU&, a: u32) -> u32 {
     if g_bus_fault.kind == 0 && in_ram(a, 2) { return x68k_ram_read16(a as! i32); }
+    if g_bus_fault.kind == 0 && local_in(a, 2) { return local_rd(a, 2); }
     return (rd_byte(m, a) << 8) | rd_byte(m, a + 1);
 }
 
@@ -190,6 +233,7 @@ fn bus_fetch32(m: M68kMMU&, a: u32) -> u32 {
 // デバッガ用の読み出し (失敗を記録せず、状態の変わる機器は進めない)。
 fn peek8(m: M68kMMU&, a: u32) -> u8 {
     if ext_hit(a) { return g_m30_ext_mem[(a - M30_EXT_BASE) as i64]; }
+    if local_hit(a) { return g_m30_local_mem[local_off(a) as i64]; }
     let x = a & 0xFFFFFF;
     if x < 0xC00000 { return x68k_ram_read(x as! i32); }
     if x >= 0xFA0000 && x < 0xFB0000 { return x68k_ipl_read((x - 0xFA0000 + 0x10000) as! i32); }
@@ -199,6 +243,7 @@ fn peek8(m: M68kMMU&, a: u32) -> u8 {
 
 fn poke8(m: M68kMMU&, a: u32, v: u8) {
     if ext_hit(a) { g_m30_ext_mem[(a - M30_EXT_BASE) as i64] = v; return; }
+    if local_hit(a) { g_m30_local_mem[local_off(a) as i64] = v; return; }
     m.write8(a & 0xFFFFFF, v);
 }
 
@@ -267,6 +312,38 @@ fn load_rom30(sys_dir: const u8[:]) -> const u8[:] {
     g_rom30_mirror_ipl = !scsiin && rom30_len < ROM30_BYTES;
     if g_rom30_mirror_ipl { return "X68030: rom30.dat / scsiinrom.dat not found; $FC0000 mirrors the IPL ROM (no internal SCSI)\n"; }
     return "";
+}
+
+// 060turbo の IPL ROM (iplrom60.dat)。windows_x68k_mcp と同じく、256 KB あれば $FC0000-$FFFFFF
+// (前半が ROM30 の場所、後半が IPL ROM) に、128 KB なら $FE0000 に置く (ROM30 は rom30.dat のまま)。
+// iplrom30.dat に戻ることはしない。読めたら "" を、読めなければ理由を返す。
+fn load_iplrom60(sys_dir: const u8[:]) -> const u8[:] {
+    var data: u8[>..] = [];
+    guard read_sys(sys_dir, "iplrom60.dat", data) || read_sys(sys_dir, "IPLROM60.DAT", data) else {
+        return "060turbo needs iplrom60.dat in the BIOS folder (it does not fall back to iplrom30.dat)\n";
+    }
+    if data.len >= 0x40000 {
+        for i in ROM30_BYTES { g_rom30[i] = data[i]; }
+        for i in IPL_BYTES { g_iplrom[i] = data[0x20000 + i]; }
+        g_rom30_mirror_ipl = false;
+    } else if data.len >= 0x20000 {
+        for i in IPL_BYTES { g_iplrom[i] = data[i]; }
+    } else {
+        return "iplrom60.dat must be 128 KB or 256 KB\n";
+    }
+    g_iplrom[0x1FFFF] = 0xDC;   // X68030 の機械 (C の stamp_ipl30 と同じ)
+    return "";
+}
+
+// iplrom60.dat が 256 KB (ROM30 の場所も含む) か。
+fn iplrom60_full(sys_dir: const u8[:]) -> bool {
+    var data: u8[>..] = [];
+    return (read_sys(sys_dir, "iplrom60.dat", data) || read_sys(sys_dir, "IPLROM60.DAT", data)) && data.len >= 0x40000;
+}
+
+fn iplrom60_ok(sys_dir: const u8[:]) -> bool {
+    var data: u8[>..] = [];
+    return (read_sys(sys_dir, "iplrom60.dat", data) || read_sys(sys_dir, "IPLROM60.DAT", data)) && data.len >= 0x20000;
 }
 
 // ウィンドウの CPU メニューで X68030 (68030 / 68040) を選べるか: iplrom30.dat (128 KB) と rom30.dat がある。

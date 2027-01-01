@@ -204,12 +204,20 @@ fn saved(bank: Bank, idx: i32) -> bool {
     return g_checkpoints[at].saved && g_checkpoints[at].version == STATE_VERSION;
 }
 
+// 拡張 RAM の区画: X68030 の拡張 RAM か、060turbo のローカルメモリ (両方が同時に付くことはない)。
+fn ext_section_bytes() -> i64 {
+    return if g_m30_ext_on { M30_EXT_BYTES } else if g_turbo060 { g_m30_local_mem.len } else { 0 };
+}
+fn ext_section_mem() -> u8[:] {
+    return if g_m30_ext_on { g_m30_ext_mem[..] } else { g_m30_local_mem[..] };
+}
+
 // 記録と blob の組が、今の機械へ戻せる形かどうか。ファイルから来たものもここを通す。
 fn record_ok(r: X68kCheckpoint&, blob: u8[:]) -> bool {
     let layout .= r.layout;
     if layout.ram_bytes != x68k_ram_limit() { return false; }
     if r.machine030 != g_machine030 || r.mpu040 != g_mpu040 { return false; }
-    if layout.ext_bytes != (if g_m30_ext_on { M30_EXT_BYTES } else { 0 }) { return false; }
+    if layout.ext_bytes != ext_section_bytes() { return false; }
     if c_cpu_mhz_ok(r.clock_mhz) == 0 { return false; }
     guard disk::state_ok(r.disk, layout.image_bytes) else { return false; }
     guard blob.len == total_bytes(layout) else { return false; }
@@ -242,7 +250,7 @@ fn capture(emu: X68kEmulator&, bank: Bank, idx: i32) -> bool {
     var native: u8[>..] = [];
     native_save(native);
     var layout = BlobLayout { ram_bytes: x68k_ram_limit(), native_bytes: native.len,
-        ext_bytes: if g_m30_ext_on { M30_EXT_BYTES } else { 0 } };
+        ext_bytes: ext_section_bytes() };
     for which in DISK_IMAGES { layout.image_bytes[which] = disk::image_bytes(which); }
 
     // 先に新しい blob を作る。失敗したら前の内容がそのまま残る。
@@ -254,7 +262,7 @@ fn capture(emu: X68kEmulator&, bank: Bank, idx: i32) -> bool {
         copy_from(section(layout, blob, SECTION_IMAGES + which), disk::image(which));
     }
     copy_from(section(layout, blob, SECTION_NATIVE), native[..]);
-    if layout.ext_bytes > 0 { copy_from(section(layout, blob, SECTION_EXT), g_m30_ext_mem[..]); }
+    if layout.ext_bytes > 0 { copy_from(section(layout, blob, SECTION_EXT), ext_section_mem()); }
     if previous.len > 0 { g_blob_pool.free_slice(g_blob_pool[previous.at..previous.at + previous.len]); }
 
     let slot .= g_checkpoints[at];
@@ -290,7 +298,7 @@ fn restore(emu: X68kEmulator&, bank: Bank, idx: i32) -> bool {
     disk::restore(slot.disk, section(layout, blob, SECTION_IMAGES), section(layout, blob, SECTION_IMAGES + 1),
         section(layout, blob, SECTION_IMAGES + 2));
     native_load(section(layout, blob, SECTION_NATIVE), true);
-    if layout.ext_bytes > 0 { copy_from(g_m30_ext_mem[..], section(layout, blob, SECTION_EXT)); }
+    if layout.ext_bytes > 0 { copy_from(ext_section_mem(), section(layout, blob, SECTION_EXT)); }
     emu.cpu = slot.cpu;
     emu.cpu30 = slot.cpu30;
     m30::g_pm = slot.pmmu30;

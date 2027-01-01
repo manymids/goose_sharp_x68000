@@ -43,10 +43,12 @@ fn print_help() {
         "  --dump-after-frames N  Screenshot frame (default: 1200)\n",
         "  --ram N              Main RAM in MB, 1-12 (default: 12)\n",
         "  --mercury            Attach a Mercury Unit at $ECC000 (PCM, YMF288)\n",
-        "  --cpu 68000|68030|68040|68060  Machine: X68000 (default) or X68030 (iplrom30.dat, rom30.dat, sram030.dat;\n",
-        "                       default clock 25). 68040: the X68030 with a 68040 and its FPU.\n",
+        "  --cpu 68000|68030|68040|68060|060turbo  Machine: X68000 (default) or X68030 (iplrom30.dat, rom30.dat,\n",
+        "                       sram030.dat; default clock 25). 68040: the X68030 with a 68040 and its FPU.\n",
         "                       68060: the X68030 with a 68060 (no FPU, MMU off; experimental)\n",
-        "  --ext-mem            X68030 / 68040 only: 16 MB expansion RAM at $01000000 (TS-6BE16)\n",
+        "                       060turbo: a 68060 board with its FPU, MMU and local memory (iplrom60.dat; experimental)\n",
+        "  --local-mem MB       060turbo only: local memory at $10000000, 16, 32, 64 or 128 (default: 16)\n",
+        "  --ext-mem            X68030 / 68040 / 68060 only: 16 MB expansion RAM at $01000000 (TS-6BE16)\n",
         "  --help               Show this help\n",
         "No default disk. GUI preferences: arcl_windows_x68k_goose.ini in the working directory\n"));
 }
@@ -66,7 +68,8 @@ fn print_banner(content_path: const u8[:], sys_dir: const u8[:]) {
     print("CPU, devices and sound in Goose; host (Win32 or SDL2) in C");
     print("Content Disk : ", content_path);
     print("System ROMs  : ", sys_dir);
-    print("Machine      : ", if g_machine030 { if g_mpu060 { if g_m30_ext_on { "X68030 (68060, 16 MB expansion RAM)" } else { "X68030 (68060)" } } else if g_mpu040 { if g_m30_ext_on { "X68030 (68040, 16 MB expansion RAM)" } else { "X68030 (68040)" } } else if g_m30_ext_on { "X68030 (68030, 16 MB expansion RAM)" } else { "X68030 (68030)" } } else { "X68000 (68000)" });
+    if g_turbo060 { print("Machine      : X68030 (060turbo, ", g_m30_local_mem.len / 1048576, " MB local memory)"); }
+    else { print("Machine      : ", if g_machine030 { if g_mpu060 { if g_m30_ext_on { "X68030 (68060, 16 MB expansion RAM)" } else { "X68030 (68060)" } } else if g_mpu040 { if g_m30_ext_on { "X68030 (68040, 16 MB expansion RAM)" } else { "X68030 (68040)" } } else if g_m30_ext_on { "X68030 (68030, 16 MB expansion RAM)" } else { "X68030 (68030)" } } else { "X68000 (68000)" }); }
     print("Clock / RAM  : ", c_get_cpu_mhz(), " MHz / ", x68k_ram_limit() / 1048576, " MB");
     print("Floppy Loaded: ", if disk::fd_loaded(0) { "Yes" } else { "No" });
     print("-------------------------------------------------");
@@ -203,13 +206,23 @@ fn apply_state_command(emu: X68kEmulator&, command: i32) {
     if !was_paused { session::resume(emu, win32_ui_get_ticks_ms()); }
 }
 
-// CPU メニューの番号: 0 = 68000 (X68000)、1 = 68030、2 = 68040、3 = 68060 (1-3 は X68030)。
+// CPU メニューの番号: 0 = 68000 (X68000)、1 = 68030、2 = 68040、3 = 68060、4 = 060turbo (1-4 は X68030)。
 fn cpu_choice() -> i32 {
-    return if !g_machine030 { 0 } else if g_mpu060 { 3 } else if g_mpu040 { 2 } else { 1 };
+    return if !g_machine030 { 0 } else if g_turbo060 { 4 } else if g_mpu060 { 3 } else if g_mpu040 { 2 } else { 1 };
 }
 
+// INI の cpu の値 (060turbo は 60060)。
 fn cpu_choice_mhz(choice: i32) -> i32 {
-    return if choice == 0 { 68000 } else if choice == 1 { 68030 } else if choice == 2 { 68040 } else { 68060 };
+    return if choice == 0 { 68000 } else if choice == 1 { 68030 } else if choice == 2 { 68040 } else if choice == 3 { 68060 } else { 60060 };
+}
+
+var ::g_local_mb: i32 = 16;   // 060turbo のローカルメモリ (--local-mem)
+
+// 060turbo のボードを載せるか外す: ローカルメモリと iplrom60.dat (ROM30 を読んだあとに呼ぶ)。
+fn setup_turbo(sys_dir: const u8[:], on: bool) -> const u8[:] {
+    m30_local_setup(if on { g_local_mb } else { 0 });
+    if !on { return ""; }
+    return m30::load_iplrom60(sys_dir);
 }
 
 var ::g_ext_mem_wanted: bool = false; // --ext-mem。X68030 にしたときだけ載せる
@@ -219,10 +232,14 @@ var ::g_cpu_sys_dir: u8[>..] = [];    // CPU を切り替えるときに IPL ROM
 // 今の機械の SRAM を書き戻し、IPL ROM、SRAM、ROM30 を選んだ機械のものに替えてからリセットする。
 // クロックは --cpu と同じ既定 (X68000 は 10 MHz、X68030 は 25 MHz) にする。切り替えたら true。
 fn switch_cpu(emu: X68kEmulator&, choice: i32) -> bool {
-    guard choice >= 0 && choice <= 3 && choice != cpu_choice() else { return false; }
+    guard choice >= 0 && choice <= 4 && choice != cpu_choice() else { return false; }
     let on030 = choice != 0;
     guard !on030 || m30::rom30_files_ok(g_cpu_sys_dir[..]) else {
         c_ui_warning("X68030 needs iplrom30.dat and rom30.dat in the BIOS folder.");
+        return false;
+    }
+    guard choice != 4 || m30::iplrom60_ok(g_cpu_sys_dir[..]) else {
+        c_ui_warning("060turbo needs iplrom60.dat in the BIOS folder.");
         return false;
     }
     if c_mem_switch_machine(if on030 { 1 } else { 0 }) == 0 {
@@ -231,8 +248,9 @@ fn switch_cpu(emu: X68kEmulator&, choice: i32) -> bool {
     }
     g_machine030 = on030;
     g_mpu040 = choice >= 2;
-    g_mpu060 = choice == 3;
-    g_m30_ext_on = on030 && g_ext_mem_wanted;
+    g_mpu060 = choice >= 3;
+    g_turbo060 = choice == 4;
+    g_m30_ext_on = on030 && g_ext_mem_wanted && !g_turbo060;
     g_hdd_limit = if on030 { HDD_MAX_SCSI_BYTES } else { HDD_MAX_BYTES };
     // SASI (X68000) は 40 MB まで。それより大きい SCSI のイメージは外す。
     if !on030 && disk::hdd_loaded() && disk::hdd_bytes() > HDD_MAX_BYTES {
@@ -241,15 +259,17 @@ fn switch_cpu(emu: X68kEmulator&, choice: i32) -> bool {
     }
     if on030 {
         let note = m30::load_rom30(g_cpu_sys_dir[..]);
-        if note.len > 0 { write_stderr(note); }
+        if note.len > 0 && !(choice == 4 && m30::iplrom60_full(g_cpu_sys_dir[..])) { write_stderr(note); }
     }
+    let turbo_note = setup_turbo(g_cpu_sys_dir[..], g_turbo060);
+    if turbo_note.len > 0 { write_stderr(turbo_note); }
     m30::select_model(cpu_model());
     c_set_cpu_mhz(if on030 { 25 } else { 10 });
     config::set_int(GUI_CPU, cpu_choice_mhz(choice));
     config::store();
     session::reset(emu);
     c_set_cpu_choice(choice, 1, 1);
-    write_stderr(str("CPU: switched to ", if choice == 0 { "X68000 (68000)" } else if choice == 1 { "X68030 (68030)" } else if choice == 2 { "X68030 (68040)" } else { "X68030 (68060)" }, "\n"));
+    write_stderr(str("CPU: switched to ", if choice == 0 { "X68000 (68000)" } else if choice == 1 { "X68030 (68030)" } else if choice == 2 { "X68030 (68040)" } else if choice == 3 { "X68030 (68060)" } else { "X68030 (060turbo)" }, "\n"));
     return true;
 }
 
@@ -461,8 +481,10 @@ fn main() {
         if saved != 68000 {
             if m30::rom30_files_ok(sys_dir[..]) {
                 opt.machine030 = true;
-                opt.mpu040 = saved == 68040 || saved == 68060;
-                opt.mpu060 = saved == 68060;
+                opt.mpu040 = saved == 68040 || saved == 68060 || saved == 60060;
+                opt.mpu060 = saved == 68060 || saved == 60060;
+                opt.turbo060 = saved == 60060 && m30::iplrom60_ok(sys_dir[..]);
+                if saved == 60060 && !opt.turbo060 { write_stderr("note: the saved CPU is 060turbo, but iplrom60.dat is missing; starting the X68030 with a 68060\n"); }
                 cpu_from_ini = true;
             } else {
                 write_stderr("note: the saved CPU is X68030, but iplrom30.dat / rom30.dat are missing; starting the X68000\n");
@@ -487,7 +509,9 @@ fn main() {
     g_machine030 = opt.machine030;
     g_mpu040 = opt.machine030 && opt.mpu040;
     g_mpu060 = opt.machine030 && opt.mpu060;
-    g_m30_ext_on = opt.machine030 && opt.ext_mem;
+    g_turbo060 = opt.machine030 && opt.turbo060;
+    g_local_mb = opt.local_mb;
+    g_m30_ext_on = opt.machine030 && opt.ext_mem && !opt.turbo060;
     g_ext_mem_wanted = opt.ext_mem;
     g_cpu_sys_dir.append(sys_dir[..]);
     c_set_machine030(if opt.machine030 { 1 } else { 0 }); // IPL ROM と SRAM のファイル名
@@ -520,7 +544,14 @@ fn main() {
 
     if opt.machine030 {
         let note = m30::load_rom30(sys_dir[..]);
-        if note.len > 0 && !mcp_mode { write_stderr(note); }
+        if note.len > 0 && !mcp_mode && !(g_turbo060 && m30::iplrom60_full(sys_dir[..])) { write_stderr(note); }
+    }
+    if g_turbo060 {
+        let note = setup_turbo(sys_dir[..], true);
+        if note.len > 0 {
+            x68k_mem_destroy();
+            launch_error(note);
+        }
     }
 
     // Goose ネイティブ X68000 エミュレータ本体の初期化

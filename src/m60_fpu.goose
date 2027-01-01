@@ -6,10 +6,10 @@
 // パック 10 進数、FScc / FDBcc / FTRAPcc など) と扱わないデータ (非正規化数など) は例外にして、OS の
 // ソフトウェア (FPSP、060turbo.sys など) に任せる。
 //
-// 計算そのものは goose の m40_softfloat.goose (IEEE 754 と MC68040/MC68060 の仕様から書いたもの) を使い、
-// 68060 のための丸めの精度 (g_prec) と例外のフラグ (g_flags) を足した。fpu060_helper の計算の部分
-// (Hatari の SoftFloat) は取り込んでいない。そのため、まれな数 (非正規化数の扱い、NaN の選び方など) で
-// 結果や FPSR の例外のバイトが照合相手と違うことがある (tools/m30/README.md の 68060 の節)。
+// 計算そのものは goose の m40_softfloat.goose を使い、060turbo のときだけ (g_nan68k) 照合相手の
+// SoftFloat (Hatari の SOFTFLOAT_68K、fpu060_helper が使うもの) と同じ振る舞いにする: 丸めの精度
+// (g_prec)、例外のフラグ (g_flags)、68K の NaN、単精度・倍精度に丸めるときの指数の範囲、FSGLMUL /
+// FSGLDIV の仮数だけの丸め (g_sig_only)。68040 の計算はこれまでと変わらない。
 
 import std;
 import .m30_bus;

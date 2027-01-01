@@ -37,7 +37,8 @@ let STATE60_MAGIC: u32 = 0x36303630;   // "6060"
 
 // 保存した状態に入れる 68060 のレジスタ (16 バイト)。
 fn save60(out: u8[>..]&) {
-    for v in [STATE60_MAGIC, g_s60.pcr, g_s60.buscr, ((g_s60.exc_pend & 3) as! u32) | (if g_s60.trace { 4 } else { 0 })] {
+    // 3 語目: ビット 0-1 は保留の例外、ビット 2 はトレース、ビット 3 は 060turbo (FPU と MMU あり) の記録
+    for v in [STATE60_MAGIC, g_s60.pcr, g_s60.buscr, ((g_s60.exc_pend & 3) as! u32) | (if g_s60.trace { 4 } else { 0 }) | (if g_mmu60 { 8 } else { 0 })] {
         out.push((v >> 24) as! u8); out.push((v >> 16) as! u8); out.push((v >> 8) as! u8); out.push(v as! u8);
     }
     // FPU (060turbo) の状態。FPU なしの 68060 でも同じ長さで書く
@@ -56,7 +57,8 @@ fn word60(d: const u8[:], k: i64) -> u32 {
 // 正しい記録なら true。apply のときだけ g_s60 を置き換える。
 fn load60(d: const u8[:], apply: bool) -> bool {
     // 16 バイトは FPU の状態を持たない古い記録 (FPU は NULL に戻す)、44 バイトは FPU の状態つき
-    if (d.len != 16 && d.len != 44) || word60(d, 0) != STATE60_MAGIC || (word60(d, 3) & ~7) != 0 { return false; }
+    if (d.len != 16 && d.len != 44) || word60(d, 0) != STATE60_MAGIC || (word60(d, 3) & ~15) != 0 { return false; }
+    if ((word60(d, 3) & 8) != 0) != g_mmu60 { return false; }   // 060turbo と普通の 68060 の記録は取り違えない
     if d.len == 44 && (word60(d, 4) > 2 || word60(d, 6) > 1 || word60(d, 10) > 7 || word60(d, 5) > 255) { return false; }
     if apply {
         g_s60.pcr = word60(d, 1);
