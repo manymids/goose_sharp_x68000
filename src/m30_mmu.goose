@@ -38,6 +38,7 @@ var g_pm: Pmmu30 = Pmmu30 {};
 
 // 番地を変換するか。68040 は TC の E が落ちていても透過変換 (TTx) を見る (Musashi と同じ)。
 inline fn mmu_on() -> bool {
+    if g_m60 { return false; }   // 68060 の MMU はまだない (番地を変換しない)
     return g_pm.enabled || (g_m40 && ((g_pm.itt0 | g_pm.itt1 | g_pm.dtt0 | g_pm.dtt1) & 0x8000) != 0);
 }
 

@@ -31,10 +31,15 @@ let EXC_1111 = 11;
 let EXC_FORMAT_ERROR = 14;
 let EXC_UNINIT_INTERRUPT = 15;
 let EXC_SPURIOUS = 24;
+let EXC_TRACE = 9;
+let EXC_UNIMP_INTEGER = 61;   // 68060 の未実装の整数命令
 let EXC_TRAP_BASE = 32;
 
 // 68040 として動かす (X68030 の --cpu 68040)。命令表のサイクル、MOVEC、MMU、FPU、例外のフレームが変わる。
 var g_m40 = false;
+// 68060 として動かす (--cpu 68060)。g_m40 も立てる (68040 と同じところはそのまま使う)。68060 で違うところは
+// m60_ops.goose と m60_tables.goose、ここの g_m60 を見る所。
+var g_m60 = false;
 
 struct Cpu30 {
     d: u32[8] = [0; 8],
@@ -158,21 +163,25 @@ fn cond(c: Cpu30&, cc: i32) -> bool {
 
 // ---- SR とスタックポインタ ----
 
+// 68060 には MSP がない (M はあるがスタックは 1 つ)。
 fn sp_index(sr: u32) -> i32 {
     if (sr & M30_SR_S) == 0 { return 0; }
-    return if (sr & M30_SR_M) != 0 { 2 } else { 1 };
+    return if (sr & M30_SR_M) != 0 && !g_m60 { 2 } else { 1 };
 }
+
+// SR で意味のあるビット。68060 には T0 がない。
+inline fn sr_mask() -> u32 { return if g_m60 { 0xB71F } else { SR_MASK }; }
 
 // SR を書き、S と M の変化に合わせて A7 を入れ替える (割り込みの確認は呼び出し側)。
 fn set_sr(c: Cpu30&, v: u32) {
-    let nv = v & SR_MASK;
+    let nv = v & sr_mask();
     c.sp[sp_index(c.sr)] = c.a[7];
     c.sr = nv;
     c.a[7] = c.sp[sp_index(nv)];
 }
 
 // SR を書くが A7 は入れ替えない (デバッガとテストの状態設定用)。
-fn set_sr_nosp(c: Cpu30&, v: u32) { c.sr = v & SR_MASK; }
+fn set_sr_nosp(c: Cpu30&, v: u32) { c.sr = v & sr_mask(); }
 
 fn set_ccr(c: Cpu30&, v: u32) { c.sr = (c.sr & 0xFF00) | (v & 0x1F); }
 
@@ -390,12 +399,18 @@ let EXC_CYCLES: i32[32] = [4, 4, 50, 50, 20, 38, 40, 20, 34, 25, 20, 20, 4, 4, 4
 
 fn exc_cycles(v: i32) -> i32 {
     if v < 32 { return EXC_CYCLES[v]; }
+    if v == EXC_UNIMP_INTEGER && g_m60 { return 20; }   // 68060 の未実装の整数命令 (不当命令と同じにする、Musashi と同じ)
     return if v < 48 { 20 } else { 4 };
 }
 
 // 例外処理の始め: SR を控え、トレースを止めてスーパーバイザへ。
 fn init_exception(c: Cpu30&) -> u32 {
     let sr = c.sr;
+    if g_m60 {
+        // 68060: 例外の処理の最初の命令が終わるまで割り込みを受けない。トレースは取り消す。
+        g_s60.exc_pend = 1;
+        g_s60.trace = false;
+    }
     let ns = (c.sr & ~0xC000) | M30_SR_S;
     c.sp[sp_index(c.sr)] = c.a[7];
     c.sr = ns;
@@ -452,7 +467,18 @@ fn exception_ppc(c: Cpu30&, m: M68kMMU&, v: i32) {
 }
 
 fn illegal(c: Cpu30&, m: M68kMMU&) { exception_ppc(c, m, EXC_ILLEGAL); }
-fn privilege(c: Cpu30&, m: M68kMMU&) { exception_ppc(c, m, EXC_PRIVILEGE); }
+fn privilege(c: Cpu30&, m: M68kMMU&) {
+    if g_m60 {
+        // 68060: ベクタを読んでからフレームを積む (Musashi の 68060 と同じ。読み書きの順だけの違い)
+        let sr = init_exception(c);
+        let target = rd32(c, m, ((EXC_PRIVILEGE as! u32) << 2) + c.vbr);
+        frame0(c, m, c.ppc, sr, EXC_PRIVILEGE);
+        c.pc = target;
+        charge_exception(c, EXC_PRIVILEGE);
+        return;
+    }
+    exception_ppc(c, m, EXC_PRIVILEGE);
+}
 fn line1111(c: Cpu30&, m: M68kMMU&) { exception_ppc(c, m, EXC_1111); }
 
 fn format_error(c: Cpu30&, m: M68kMMU&) {
@@ -527,9 +553,12 @@ fn interrupt(c: Cpu30&, m: M68kMMU&, level: i32, vector: i32) -> i32 {
     c.sr = (c.sr & ~0x0700) | (((level & 7) as! u32) << 8);
     var npc = rd32(c, m, ((v as! u32) << 2) + c.vbr);
     npc &= ~1;   // X68k のドライバはベクタに番地 + 1 を書くことがある (arcl と同じ)
-    if npc == 0 { npc = rd32(c, m, ((EXC_UNINIT_INTERRUPT as! u32) << 2) + c.vbr); }
+    if npc == 0 && !g_m60 { npc = rd32(c, m, ((EXC_UNINIT_INTERRUPT as! u32) << 2) + c.vbr); }
     frame0(c, m, c.pc, sr, v);
-    if (c.sr & M30_SR_M) != 0 {
+    if g_m60 {
+        // 68060: スタックは 1 つ。積んだ SR には前の M が残り、M は落とす。
+        c.sr &= ~M30_SR_M;
+    } else if (c.sr & M30_SR_M) != 0 {
         // マスタースタックからは使い捨てのフレームを割り込みスタックに積む
         let s2 = sr | M30_SR_S;
         c.sp[2] = c.a[7];
@@ -558,6 +587,7 @@ fn reset(c: Cpu30&, m: M68kMMU&) {
 // 1 命令を実行して使ったサイクルを返す。
 fn step(c: Cpu30&, m: M68kMMU&) -> i32 {
     if c.halted || c.stopped { return 4; }
+    if g_m60 { return step60(c, m); }
     c.ppc = c.pc;
     c.cyc = 0;
     c.fault_seen = false;
