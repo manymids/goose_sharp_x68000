@@ -86,7 +86,7 @@ You can also specify an alternate BIOS directory or a boot disk directly.
 | View → 1x / 2x Scale | Window display scale |
 | View → Initial Screen | Initial display size setting, 768×512 / 512×512 |
 | Clock | Change the CPU clock |
-| CPU → 68000 / 68030 / 68040 | Pick the machine: X68000 (68000), X68030 (68030), or the X68030 with a 68040 and its FPU. Switching is like turning the power off and on: the machine resets and runs again (see [CPU menu](#cpu-menu-windows)) |
+| CPU → 68000 / 68030 / 68040 / 68060 | Pick the machine: X68000 (68000), X68030 (68030), the X68030 with a 68040 and its FPU, or the X68030 with a 68060 (experimental). Switching is like turning the power off and on: the machine resets and runs again (see [CPU menu](#cpu-menu-windows)) |
 | Esc / Alt+F4 | Quit the GUI |
 
 The actual on-screen resolution can change after boot depending on the guest's CRTC settings. Initial Screen only controls the initial display size; it does not lock the guest's video mode.
@@ -97,7 +97,7 @@ The mouse becomes the X68000 mouse (on the SCC) once captured: middle-click in t
 
 ### CPU menu (Windows)
 
-The CPU menu offers the same three machines as `--cpu`. Without `iplrom30.dat` (128 KB) and `rom30.dat` in the BIOS folder, 68030 and 68040 are grey and can't be picked. While ARCL (`--mcp`) has a window open, all three are grey.
+The CPU menu offers the same four machines as `--cpu`. Without `iplrom30.dat` (128 KB) and `rom30.dat` in the BIOS folder, 68030, 68040 and 68060 are grey and can't be picked. While ARCL (`--mcp`) has a window open, all four are grey.
 
 Switching is treated like turning the power off and on.
 
@@ -147,7 +147,7 @@ To reset to defaults, quit the application and move the INI file aside under a d
 
 | Item | Implementation / Scope |
 |---|---|
-| CPU / RAM | Motorola 68000 (the X68030's 68030 with `--cpu 68030`; the X68030 with a 68040 and its FPU with `--cpu 68040`), RAM 1 to 12 MB (default 12 MB). The X68030 takes 16 MB of expansion RAM with `--ext-mem` |
+| CPU / RAM | Motorola 68000 (the X68030's 68030 with `--cpu 68030`; the X68030 with a 68040 and its FPU with `--cpu 68040`; the X68030 with a 68060 with `--cpu 68060`), RAM 1 to 12 MB (default 12 MB). The X68030 takes 16 MB of expansion RAM with `--ext-mem` |
 | Clock | 10 / 16 / 25 / 33 / 50 / 66 / 75 / 100 / 150 / 200 / 250 MHz |
 | Video | TVRAM/GVRAM, CRTC, palette, sprites, BG, plane compositing |
 | Peripherals | MFP, FDC, DMAC, SASI, RTC (RP5C15) |
@@ -232,6 +232,18 @@ Where the 68040 differs from arcl:
 
 - arcl (Musashi's SoftFloat) may never finish FDIV or FSQRT of an unnormal (a nonzero exponent with the integer bit clear). This emulator normalizes it first and runs a fixed number of steps, so it does not hang.
 - With a digit of 10-15 in a packed decimal, or with a negative k-factor and a large exponent, arcl's result is undefined (it reads past the end of a C string). This emulator reads past the end as 0.
+
+### 68060 (`--cpu 68060`, experimental)
+
+`--cpu 68060` is the X68030 machine with its CPU replaced by a 68060. The ROMs, devices, system port (`$E8E00B` still reads `$DC`), default clock (25 MHz) and `--ext-mem` are those of the X68030. It is the 68040 core plus the 68060's differences, matched instruction by instruction against the 68060 of a px68k-based emulator that extends Musashi 4.60 to the 68060 (GPL-2.0-or-later; see [tools/m30/](tools/m30/README.md)). There is no 060turbo-style board yet (local memory, a 68060 IPL ROM, `060turbo.sys`).
+
+- **Integer unit:** instructions the 68060 lacks (MOVEP, CAS2, CHK2/CMP2, 64-bit MULx.L and DIVx.L, misaligned CAS) take the unimplemented integer instruction exception (vector 61), for an ISP (the software package in `060turbo.sys` and the like) to emulate. MOVEC handles the 68060 registers (SFC, DFC, CACR, TC, ITT0/1, DTT0/1, BUSCR, USP, VBR, URP, SRP, PCR); MSP, CAAR and MMUSR are illegal. PCR resets to `$04310102` (FPU disabled). SR has no M and no T0 (there is no MSP), and only T1 tracing. HALT and PULSE are there. Cycle counts are based on the 68040 table and do not match the real chip.
+- **FPU:** none (like a 68060 without an FPU). FPU instructions take vector 11 with a format 4 frame, for an FPSP to handle.
+- **MMU:** not yet. Writing TC does not translate addresses.
+- **Exceptions:** address errors use format 2. Bus errors use the 68040 form, as the reference does, not the real 68060's format 4.
+- **State:** PCR and BUSCR are a fourth record in saved states (the state version stays 16). A 68060 state does not load on another CPU.
+
+Checked with the X68030 ROMs: the 68030 disks of Salamander and SION II run. Human68k 3.02 and `060turbo.sys` have not been tried.
 
 ## ARCL MCP
 
@@ -402,8 +414,8 @@ arcl_windows_x68k_goose.exe [options] [disk-image]
 | `--dump-after-frames N` | Frame at which the screenshot is taken. Default is 1200 |
 | `--ram N` | Main RAM in MB (1 to 12). Default is 12. `arcl_windows_x68k` defaults to 2, so pass `--ram 2` to compare the two under the same conditions |
 | `--mercury` | Attach the Mercury Unit (PCM and YMF288 at `$ECC000`). `arcl_windows_x68k` always has it, so pass it to compare the two under the same conditions |
-| `--cpu 68000\|68030\|68040` | Machine. Default 68000. 68030 is the X68030; 68040 is the X68030 with a 68040 and its FPU (see [X68030](#x68030---cpu-68030)) |
-| `--ext-mem` | Attach the X68030's expansion RAM (16 MB at `$01000000`; 68030 or 68040) |
+| `--cpu 68000\|68030\|68040\|68060` | Machine. Default 68000. 68030 is the X68030; 68040 is the X68030 with a 68040 and its FPU; 68060 is the X68030 with a 68060, experimental (see [X68030](#x68030---cpu-68030)) |
+| `--ext-mem` | Attach the X68030's expansion RAM (16 MB at `$01000000`; 68030, 68040 or 68060) |
 | `--help` / `-h` | Show help and exit |
 
 Example of running headlessly for a fixed number of frames and saving a screenshot. When using `--no-window` outside of ARCL, you need either `--frames` or `--dump-frame`.
@@ -475,6 +487,7 @@ goose build src/test_core.goose -o ./test_core
 | [src/main.goose](src/main.goose) / [src/launch_args.goose](src/launch_args.goose) | Startup, GUI/ARCL event loop / parsing launch arguments |
 | `src/m68k_*` | CPU instructions, MMU |
 | `src/m30_*` | The 68030 and 68040 integer units and MMUs, the X68030 bus (checked against Musashi with [tools/m30/](tools/m30/README.md)) |
+| `src/m60_*` | What the 68060 does differently from the 68040 (opcode table, unimplemented-instruction exceptions, MOVEC, RTE, tracing) |
 | `src/m40_*` | The 68040 FPU, 80-bit extended-precision arithmetic (rewritten from the specifications), packed decimal conversion |
 | `src/x68k_mfp/fdc/dmac/sasi/rtc.goose` | Peripherals (rewritten from the datasheets) |
 | [src/x68k_dma_bus.goose](src/x68k_dma_bus.goose) | DMAC channel 1-3 transfers (through the MMU; the channel 0 FDC transfer lives in the MMU) |
@@ -497,7 +510,7 @@ In the original development tree, release/debug CPU, device, save, lifecycle-man
 
 **This public-distribution layout does not include `test_*.goose`, the corresponding test `.build` files, `tools/architecture/`, or the development `ARCHITECTURE_*.md` files.** The verification described above was performed in the original development tree; it does not mean the same automated tests can be re-run from this folder alone.
 
-A unit test of the core that needs neither BIOS nor disk images is included as [src/test_core.goose](src/test_core.goose). It checks CPU flag computation and instruction execution, exceptions, the key map used for typing, the FDC command tables, DMAC registers the RTC calendar arithmetic, the disassembler's output, breakpoints, the drawing and state round trip of Sylvia and Olivia, the Mercury Unit's PCM, DMA and interrupt, the X68030 bus and internal SCSI, and the 68040 FPU.
+A unit test of the core that needs neither BIOS nor disk images is included as [src/test_core.goose](src/test_core.goose). It checks CPU flag computation and instruction execution, exceptions, the key map used for typing, the FDC command tables, DMAC registers the RTC calendar arithmetic, the disassembler's output, breakpoints, the drawing and state round trip of Sylvia and Olivia, the Mercury Unit's PCM, DMA and interrupt, the X68030 bus and internal SCSI, the 68040 FPU, and the 68060's exceptions and MOVEC.
 
 ```powershell
 goose build .\src\test_core.goose -o .\test_core.exe

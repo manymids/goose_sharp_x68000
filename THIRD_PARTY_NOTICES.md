@@ -28,6 +28,7 @@ GPL と両立しない条件だった第三者部品（けろぴー / px68k 由�
   - `src/x68k_spc030.goose` — `mb87030.cpp`（Sven Schnelle）の動き。arcl_windows_x68k の `x68k/spc030.c` を経由
 - **ARCL Windows X68000 拡張**: `src/x68k_sylvia.goose`（ネイティブスプライト）、`src/x68k_olivia.goose`（ネイティブ 3D）等、`arcl_windows_x68k` で新しく作った機能。作者がこのプロジェクトでは GPL-2.0-or-later としています。
 - **X68030 の機械（arcl_windows_x68k で足した部分）**: arcl_windows_x68k の `x68k/mem_wrap.c`・`sysport.c`・`sasi.c`・`fdc.c` の X68030 の部分、`libretro.c` の ROM30 の読み方と IPL ROM への書き込み、`windows/cpu_dispatch.c` のリセットのベクタの選び方を、`src/m30_bus.goose`、`src/x68k_emu.goose` に Goose で書き直しています。内蔵 SCSI は上記の `src/x68k_spc030.goose` です。作者がこのプロジェクトでは GPL-2.0-or-later としています。
+- **Musashi の 68060 拡張（GPL-2.0-or-later）**: px68k 系のエミュレータ windows_x68k_mcp が Musashi 4.60 を 68060 へ広げた部分（`m68k060.h`、`m68k060_dispatch.inc`、`m68kops.c` と `m68kcpu.h` の 68060 の分岐）の命令の表、未実装命令の例外、MOVEC、RTE、トレースの動きを、`src/m60_ops.goose` と `src/m60_tables.goose` に Goose で書き直しています。表は `tools/m30/gen_m60_tables.py` がその版の Musashi から書き出したものです。この拡張はファイルの頭で GPL-2.0-or-later とし、Hatari の `newcpu_common.c`（Bernd Schmidt、Toni Wilen ほか、GPL-2.0-or-later）と MC68060 User's Manual に照らして書かれています。Hatari のコードそのものは含みません。元の Musashi の部分は上記の MIT です。
 - **Goose コンパイラ**: 本エミュレータをビルドする別のツールチェーン（Apache License 2.0）であり、生成物である本エミュレータの GPL の条件を置き換えるものではありません。
 
 ## 動きを合わせた参照先
