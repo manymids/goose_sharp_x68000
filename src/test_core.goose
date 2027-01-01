@@ -31,6 +31,7 @@ import .x68k_mercury;
 import .x68k_dma_bus;
 import .m30_bus;
 import .x68k_spc030;
+import .x68k_ppu;
 
 var g_checks = 0;
 var g_failures = 0;
@@ -1849,6 +1850,108 @@ fn test_mercury() {
     mcry::power_on();
 }
 
+// 画面の合成 (x68k_ppu) の高速化が前と同じ結果になるか。テキスト面の 1 ライン、
+// パレットの変換の控え、重ね合わせの順を、前の書き方 (ここに写した) と比べる。
+var g_ppu = X68kPPU {};
+var g_rng: u32 = 12345;
+
+// xorshift32: the planes of TVRAM lie 0x20000 apart, where a plain LCG repeats its low bits.
+fn ppu_rand() -> u32 {
+    g_rng ^= g_rng << 13;
+    g_rng ^= g_rng >> 17;
+    g_rng ^= g_rng << 5;
+    return g_rng;
+}
+
+// 前の render_text_line の 1 ドットずつの書き方。
+fn ref_text_dot(mmu: M68kMMU&, sx: i32, row_off: i64, x: i32, pal: u32[16]&) -> u32 {
+    let tx = (sx + x) & 1023;
+    let byte_off = row_off + ((tx >> 3));
+    let bit_shift = (7 - (tx & 7)) as u8;
+    let p0 = (mmu.tvram[byte_off] >> bit_shift) & 1;
+    let p1 = (mmu.tvram[byte_off + 0x20000] >> bit_shift) & 1;
+    let p2 = (mmu.tvram[byte_off + 0x40000] >> bit_shift) & 1;
+    let p3 = (mmu.tvram[byte_off + 0x60000] >> bit_shift) & 1;
+    let idx = (p0 | (p1 << 1) | (p2 << 2) | (p3 << 3)) as i64;
+    return if idx != 0 { pal[idx] } else { 0 };
+}
+
+fn test_ppu_line() {
+    g_mmu.init();
+    var bad_text = 0;
+    var bad_pal = 0;
+    var bad_fb = 0;
+    for round in 60 {
+        // 乱数の VRAM (ところどころ 0 の並び)、パレット、スクロール、幅、優先順位、コントラスト。
+        for i in 0x80000 {
+            let r = ppu_rand();
+            g_mmu.tvram[i] = if (r & 0x300) == 0 { 0 } else { (r & 0xFF) as u8 };
+            let q = ppu_rand();
+            g_mmu.gvram[i] = if (q & 0x300) == 0 { 0 } else { (q & 0xFF) as u8 };
+        }
+        let changes = if round == 0 { 1024 } else { (ppu_rand() % 40) as i32 };
+        for _ in changes {
+            g_mmu.pal[(ppu_rand() % 1024) as i64] = (ppu_rand() & 0xFF) as u8;
+        }
+        g_mmu.sysport_contrast = if (round % 7) == 3 { (ppu_rand() % 16) as u8 } else { 15 };
+        let sx = (ppu_rand() % 1024) as i32;
+        g_mmu.crtc_regs[0x14] = ((sx >> 8) & 3) as u8;
+        g_mmu.crtc_regs[0x15] = (sx & 0xFF) as u8;
+        let sy_scroll = (ppu_rand() % 1024) as i32;
+        g_mmu.crtc_regs[0x16] = ((sy_scroll >> 8) & 3) as u8;
+        g_mmu.crtc_regs[0x17] = (sy_scroll & 0xFF) as u8;
+        g_mmu.vcreg[0x100] = (ppu_rand() & 0x3F) as u8;            // GR/TX/SP の優先順位 (同じ値もある)
+        g_mmu.vcreg[0x201] = 0x20 | (ppu_rand() & 0x1F) as u8;     // テキストは出す、グラフィックは乱数
+        g_mmu.vcreg[1] = (ppu_rand() & 3) as u8;
+        let widths: i32[4] = [768, 512, 256, 259];
+        g_ppu.screen_w = widths[round % 4];
+        g_ppu.screen_h = 512;
+        let width = g_ppu.screen_w;
+        let contrast = g_mmu.sysport_contrast & 15;
+        for line in 4 {
+            let sy = ((ppu_rand() % 512) as i32);
+            g_ppu.draw_line(g_mmu, sy);
+            // パレット: 控えがいまのパレットとコントラストの変換と同じか
+            for i in 512 {
+                let raw = ((g_mmu.pal[i * 2] as u16) << 8) | (g_mmu.pal[i * 2 + 1]);
+                if g_ppu.pal_argb[i] != ppu::x68k_color_to_argb(raw, contrast) { bad_pal++; }
+            }
+            // テキスト面: 前の 1 ドットずつの書き方と同じか
+            var tpal: u32[16] = [0; 16];
+            for k in 16 {
+                let raw = ((g_mmu.pal[0x200 + k * 2] as u16) << 8) | (g_mmu.pal[0x200 + k * 2 + 1]);
+                tpal[k] = ppu::x68k_color_to_argb(raw, contrast);
+            }
+            let ty = (sy + sy_scroll) & 1023;
+            for x in width {
+                if g_ppu.txt_line[x] != ref_text_dot(g_mmu, sx, (ty as i64) * 128, x, tpal) { bad_text++; }
+            }
+            // 重ね合わせ: 前の「優先順位 3 から 0、同じ順位なら GR, TX, SP」の書き方と同じか
+            let pri_reg = g_mmu.vcreg[0x100];
+            let p_sp = ((pri_reg >> 4) & 3) as i32;
+            let p_tx = ((pri_reg >> 2) & 3) as i32;
+            let p_gr = (pri_reg & 3) as i32;
+            let raw_bg = ((g_mmu.pal[0x200] as u16) << 8) | (g_mmu.pal[0x201]);
+            let bg_color = ppu::x68k_color_to_argb(raw_bg, contrast) | 0xFF000000;
+            for x in width {
+                var pix: u32 = bg_color;
+                var pr: i32 = 3;
+                while pr >= 0 {
+                    if p_gr == pr && g_ppu.grp_line[x] != 0 { pix = g_ppu.grp_line[x]; }
+                    if p_tx == pr && g_ppu.txt_line[x] != 0 { pix = g_ppu.txt_line[x]; }
+                    if p_sp == pr && g_ppu.sp_line[x] != 0 { pix = g_ppu.sp_line[x]; }
+                    pr -= 1;
+                }
+                if g_ppu.fb[(sy as i64) * (width) + x] != pix { bad_fb++; }
+            }
+        }
+    }
+    check_eq("ppu: palette cache equals the conversion", bad_pal as u32, 0);
+    check_eq("ppu: text line equals dot by dot", bad_text as u32, 0);
+    check_eq("ppu: layer order equals the old loop", bad_fb as u32, 0);
+    g_mmu.init();
+}
+
 fn main() {
     test_flag_helpers();
     test_conditions();
@@ -1889,6 +1992,7 @@ fn main() {
     test_m40_fpu();
     test_m30_ec030();
     test_spc030();
+    test_ppu_line();
     print(g_checks - g_failures, " / ", g_checks, " checks passed");
     if g_failures > 0 { exit(1); }
 }

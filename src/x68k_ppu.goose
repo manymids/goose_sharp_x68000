@@ -25,7 +25,7 @@ struct X68kPPU {
     // raw words they came from. refresh_palette converts only the entries that
     // changed, instead of every entry on every line.
     pal_argb: u32[512] = [0; 512],
-    pal_raw: u16[512] = [0; 512],
+    pal_bytes: u8[1024] = [0; 1024],
     pal_contrast: i32 = -1,
     screen_w: i32 = 768,
     screen_h: i32 = 512,
@@ -77,15 +77,17 @@ inline fn bg_u16(mmu: M68kMMU&, off: i64) -> i32 {
 // x68k_color_to_argb of its word, as the renderers computed it per line before.
 fn refresh_palette(ppu: X68kPPU&, mmu: M68kMMU&, contrast: u8) {
     let c = contrast as i32;
+    // Most lines see the palette of the line before: one comparison of the 1 KB.
+    if c == ppu.pal_contrast && mmu.pal == ppu.pal_bytes { return; }
     let all = c != ppu.pal_contrast;
     ppu.pal_contrast = c;
     for i in 512 {
         let raw = read_u16_be(mmu.pal[..], i * 2);
-        if all || raw != ppu.pal_raw[i] {
-            ppu.pal_raw[i] = raw;
+        if all || raw != read_u16_be(ppu.pal_bytes[..], i * 2) {
             ppu.pal_argb[i] = x68k_color_to_argb(raw, contrast);
         }
     }
+    ppu.pal_bytes = mmu.pal;
 }
 
 // ---- Text VRAM scanline renderer ----
@@ -98,19 +100,35 @@ fn render_text_line(ppu: X68kPPU&, mmu: M68kMMU&, width: i32, sy: i32, contrast:
     var pal_argb: u32[16] = [0; 16];
     for p in 16 { pal_argb[p] = ppu.pal_argb[256 + p]; }
 
-    for x in width {
-        let tx = (sx + (x)) & 1023;
+    // The four plane bytes are read once for the (up to) 8 dots they hold.
+    var x: i32 = 0;
+    while x < width {
+        let tx = (sx + x) & 1023;
         let byte_off = row_off + ((tx >> 3));
-        let bit_shift = (7 - (tx & 7)) as u8;
-        let p0 = (mmu.tvram[byte_off] >> bit_shift) & 1;
-        let p1 = (mmu.tvram[byte_off + 0x20000] >> bit_shift) & 1;
-        let p2 = (mmu.tvram[byte_off + 0x40000] >> bit_shift) & 1;
-        let p3 = (mmu.tvram[byte_off + 0x60000] >> bit_shift) & 1;
-        let idx = (p0 | (p1 << 1) | (p2 << 2) | (p3 << 3)) as i64;
-        if idx != 0 {
-            ppu.txt_line[x] = pal_argb[idx];
-        } else {
-            ppu.txt_line[x] = 0;
+        let b0 = mmu.tvram[byte_off];
+        let b1 = mmu.tvram[byte_off + 0x20000];
+        let b2 = mmu.tvram[byte_off + 0x40000];
+        let b3 = mmu.tvram[byte_off + 0x60000];
+        var dots = 8 - (tx & 7);
+        if dots > width - x { dots = width - x; }
+        if (b0 | b1 | b2 | b3) == 0 {
+            for _ in dots { ppu.txt_line[x] = 0; x += 1; }
+            continue;
+        }
+        var bit_shift = (7 - (tx & 7)) as u8;
+        for _ in dots {
+            let p0 = (b0 >> bit_shift) & 1;
+            let p1 = (b1 >> bit_shift) & 1;
+            let p2 = (b2 >> bit_shift) & 1;
+            let p3 = (b3 >> bit_shift) & 1;
+            let idx = (p0 | (p1 << 1) | (p2 << 2) | (p3 << 3)) as i64;
+            if idx != 0 {
+                ppu.txt_line[x] = pal_argb[idx];
+            } else {
+                ppu.txt_line[x] = 0;
+            }
+            x += 1;
+            bit_shift -= 1;
         }
     }
 }
