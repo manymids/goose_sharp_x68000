@@ -271,16 +271,29 @@ fn deliver60(ipc: u32) -> bool {
 }
 
 // 例外を起こす (ベクタを読んでからフレームを積む)。
+// 060turbo の MMU では、ベクタの読み込みやフレームの書き込みが失敗したらそこで止まる (Musashi060 の
+// m68060_fpu_execute は mmu060_frame_active を立てて積む。もう 1 つのフレームは作らない)。
 fn raise60(c: Cpu30&, m: M68kMMU&) {
     let sr = init_exception(c);
-    let target = rd32(c, m, ((g_fx_v as! u32) << 2) + c.vbr);
-    if g_fx_fmt == 4 { push32(c, m, c.ppc); push32(c, m, g_fx_ea); }
-    else if g_fx_fmt == 2 || g_fx_fmt == 3 { push32(c, m, g_fx_ea); }
-    push16(c, m, (g_fx_fmt << 12) | ((g_fx_v as! u32) << 2));
-    push32(c, m, g_fx_pc);
-    push16(c, m, sr);
-    c.pc = target;
     g_s60.exc_v = g_fx_v;
+    let target = rd32(c, m, ((g_fx_v as! u32) << 2) + c.vbr);
+    if g_mmu60 && halt60(c, m) { return; }
+    if g_fx_fmt == 4 {
+        push32(c, m, c.ppc);
+        if g_mmu60 && halt60(c, m) { return; }
+        push32(c, m, g_fx_ea);
+        if g_mmu60 && halt60(c, m) { return; }
+    } else if g_fx_fmt == 2 || g_fx_fmt == 3 {
+        push32(c, m, g_fx_ea);
+        if g_mmu60 && halt60(c, m) { return; }
+    }
+    push16(c, m, (g_fx_fmt << 12) | ((g_fx_v as! u32) << 2));
+    if g_mmu60 && halt60(c, m) { return; }
+    push32(c, m, g_fx_pc);
+    if g_mmu60 && halt60(c, m) { return; }
+    push16(c, m, sr);
+    if g_mmu60 && halt60(c, m) { return; }
+    c.pc = target;
 }
 
 // FPU の命令 (060turbo)。

@@ -217,12 +217,31 @@ inline fn mark(c: Cpu30&, m: M68kMMU&) {
     c.fault_a = c.a;
 }
 
-inline fn rd8(c: Cpu30&, m: M68kMMU&, a: u32) -> u32 { let v = bus_r8(m, la(c, m, a, true)); mark(c, m); return v; }
-inline fn rd16(c: Cpu30&, m: M68kMMU&, a: u32) -> u32 { let v = bus_r16(m, la(c, m, a, true)); mark(c, m); return v; }
-inline fn rd32(c: Cpu30&, m: M68kMMU&, a: u32) -> u32 { let v = bus_r32(m, la(c, m, a, true)); mark(c, m); return v; }
-inline fn wr8(c: Cpu30&, m: M68kMMU&, a: u32, v: u32) { bus_w8(m, la(c, m, a, false), v & 0xFF); mark(c, m); }
-inline fn wr16(c: Cpu30&, m: M68kMMU&, a: u32, v: u32) { bus_w16(m, la(c, m, a, false), v & 0xFFFF); mark(c, m); }
-inline fn wr32(c: Cpu30&, m: M68kMMU&, a: u32, v: u32) { bus_w32(m, la(c, m, a, false), v); mark(c, m); }
+// 060turbo (g_mmu60) は読み書きを 68060 の MMU に通す (m60_mmu.goose)。
+inline fn rd8(c: Cpu30&, m: M68kMMU&, a: u32) -> u32 {
+    if g_mmu60 { let v = acc60(c, m, a, dfc_of(c), 1, 0, false, false, false); mark(c, m); return v; }
+    let v = bus_r8(m, la(c, m, a, true)); mark(c, m); return v;
+}
+inline fn rd16(c: Cpu30&, m: M68kMMU&, a: u32) -> u32 {
+    if g_mmu60 { let v = acc60(c, m, a, dfc_of(c), 2, 0, false, false, false); mark(c, m); return v; }
+    let v = bus_r16(m, la(c, m, a, true)); mark(c, m); return v;
+}
+inline fn rd32(c: Cpu30&, m: M68kMMU&, a: u32) -> u32 {
+    if g_mmu60 { let v = acc60(c, m, a, dfc_of(c), 4, 0, false, false, false); mark(c, m); return v; }
+    let v = bus_r32(m, la(c, m, a, true)); mark(c, m); return v;
+}
+inline fn wr8(c: Cpu30&, m: M68kMMU&, a: u32, v: u32) {
+    if g_mmu60 { acc60(c, m, a, dfc_of(c), 1, v & 0xFF, true, false, false); mark(c, m); return; }
+    bus_w8(m, la(c, m, a, false), v & 0xFF); mark(c, m);
+}
+inline fn wr16(c: Cpu30&, m: M68kMMU&, a: u32, v: u32) {
+    if g_mmu60 { acc60(c, m, a, dfc_of(c), 2, v & 0xFFFF, true, false, false); mark(c, m); return; }
+    bus_w16(m, la(c, m, a, false), v & 0xFFFF); mark(c, m);
+}
+inline fn wr32(c: Cpu30&, m: M68kMMU&, a: u32, v: u32) {
+    if g_mmu60 { acc60(c, m, a, dfc_of(c), 4, v, true, false, false); mark(c, m); return; }
+    bus_w32(m, la(c, m, a, false), v); mark(c, m);
+}
 
 fn rd(c: Cpu30&, m: M68kMMU&, a: u32, size: i32) -> u32 {
     if size == 1 { return rd8(c, m, a); }
@@ -240,6 +259,7 @@ inline fn pfc_of(c: Cpu30&) -> u32 { return if (c.sr & M30_SR_S) != 0 { 6 } else
 
 // PC 相対のオペランドの読み込み (プログラム空間)。
 fn rd_pc(c: Cpu30&, m: M68kMMU&, a: u32, size: i32) -> u32 {
+    if g_mmu60 { let v = acc60(c, m, a, pfc_of(c), size as! u32, 0, false, false, false); mark(c, m); return v; }
     let pa = if mmu_on() { translate(m, a, pfc_of(c), true) } else { a };
     let v = phys_rw(m, pa, size);
     mark(c, m);
@@ -254,6 +274,7 @@ fn phys_rw(m: M68kMMU&, a: u32, size: i32) -> u32 {
 
 // 機能コードを指定した読み書き (MOVES)。
 fn rd_fc(c: Cpu30&, m: M68kMMU&, a: u32, size: i32, fc: u32) -> u32 {
+    if g_mmu60 { let v = acc60(c, m, a, fc, size as! u32, 0, false, false, true); mark(c, m); return v; }
     let pa = if mmu_on() { translate(m, a, fc, true) } else { a };
     let v = phys_rw(m, pa, size);
     mark(c, m);
@@ -261,6 +282,10 @@ fn rd_fc(c: Cpu30&, m: M68kMMU&, a: u32, size: i32, fc: u32) -> u32 {
 }
 
 fn wr_fc(c: Cpu30&, m: M68kMMU&, a: u32, size: i32, v: u32, fc: u32) {
+    if g_mmu60 {
+        let w = if size == 1 { v & 0xFF } else if size == 2 { v & 0xFFFF } else { v };
+        acc60(c, m, a, fc, size as! u32, w, true, false, true); mark(c, m); return;
+    }
     let pa = if mmu_on() { translate(m, a, fc, false) } else { a };
     if size == 1 { bus_w8(m, pa, v & 0xFF); }
     else if size == 2 { bus_w16(m, pa, v & 0xFFFF); }
@@ -270,12 +295,14 @@ fn wr_fc(c: Cpu30&, m: M68kMMU&, a: u32, size: i32, v: u32, fc: u32) {
 
 // プリデクリメントのロングの書き込み。Musashi は下位ワードを先に書く。
 fn wr32_pd(c: Cpu30&, m: M68kMMU&, a: u32, v: u32) {
+    if g_mmu60 { wr32(c, m, a, v); return; }   // 060turbo の MMU では 1 回のロングの書き込み (Musashi060 と同じ)
     wr16(c, m, a + 2, v & 0xFFFF);
     wr16(c, m, a, v >> 16);
 }
 
 // Musashi は PC を進めてから読むので、失敗の控えの PC は進めたあとの値。
 fn fetch16(c: Cpu30&, m: M68kMMU&) -> u32 {
+    if g_mmu60 { let v = acc60(c, m, c.pc, pfc_of(c), 2, 0, false, true, false); c.pc += 2; mark(c, m); return v; }
     let v = bus_fetch16(m, if mmu_on() { translate(m, c.pc, pfc_of(c), true) } else { c.pc });
     c.pc += 2;
     mark(c, m);
@@ -283,6 +310,7 @@ fn fetch16(c: Cpu30&, m: M68kMMU&) -> u32 {
 }
 
 fn fetch32(c: Cpu30&, m: M68kMMU&) -> u32 {
+    if g_mmu60 { let v = acc60(c, m, c.pc, pfc_of(c), 4, 0, false, true, false); c.pc += 4; mark(c, m); return v; }
     let v = bus_fetch32(m, if mmu_on() { translate(m, c.pc, pfc_of(c), true) } else { c.pc });
     c.pc += 4;
     mark(c, m);
@@ -332,8 +360,18 @@ fn ea_index(c: Cpu30&, m: M68kMMU&, base_in: u32) -> u32 {
     if (ext & 2) != 0 {
         od = if (ext & 1) != 0 { fetch32(c, m) } else { sext(fetch16(c, m), 2) };
     }
-    if (ext & 4) != 0 { return rd32(c, m, base + bd) + xn + od; }
-    return rd32(c, m, base + bd + xn) + od;
+    if (ext & 4) != 0 { return rd_ind(c, m, base + bd) + xn + od; }
+    return rd_ind(c, m, base + bd + xn) + od;
+}
+
+// メモリ間接の番地の読み込み。060turbo の MMU では、RMW の命令でもここは普通の読み込み。
+fn rd_ind(c: Cpu30&, m: M68kMMU&, a: u32) -> u32 {
+    if !g_mmu60 { return rd32(c, m, a); }
+    let save = g_rmw60;
+    g_rmw60 = 0;
+    let v = rd32(c, m, a);
+    g_rmw60 = save;
+    return v;
 }
 
 // フルフォーマットの拡張ワードで足すサイクル (Musashi の m68ki_ea_idx_cycle_table)。
@@ -411,6 +449,7 @@ fn init_exception(c: Cpu30&) -> u32 {
         // 68060: 例外の処理の最初の命令が終わるまで割り込みを受けない。トレースは取り消す。
         g_s60.exc_pend = 1;
         g_s60.trace = false;
+        g_rmw60 = 0;   // 例外のフレームは普通の書き込み (060turbo の MMU)
     }
     let ns = (c.sr & ~0xC000) | M30_SR_S;
     c.sp[sp_index(c.sr)] = c.a[7];
@@ -551,6 +590,12 @@ fn interrupt(c: Cpu30&, m: M68kMMU&, level: i32, vector: i32) -> i32 {
     if c.halted { return 0; }
     var v = vector;
     if v > 255 || v < 0 { return 0; }
+    if g_mmu60 {
+        // 060turbo: フレームを積む書き込みが MMU で失敗したら、割り込みの境目の状態からやり直す
+        c.ppc = c.pc;
+        c.fault_seen = false;
+        c.save_d = c.d; c.save_a = c.a; c.save_sr = c.sr; c.save_sp = c.sp;
+    }
     let sr = init_exception(c);
     c.sr = (c.sr & ~0x0700) | (((level & 7) as! u32) << 8);
     var npc = rd32(c, m, ((v as! u32) << 2) + c.vbr);
@@ -571,6 +616,7 @@ fn interrupt(c: Cpu30&, m: M68kMMU&, level: i32, vector: i32) -> i32 {
         push16(c, m, s2);
     }
     c.pc = npc;
+    if g_mmu60 && bus_fault(m) { return bus_fault_exception(c, m); }
     return exc_cycles(v);
 }
 
@@ -611,6 +657,7 @@ fn step(c: Cpu30&, m: M68kMMU&) -> i32 {
 //   フォーマット B (失敗した番地が命令の先頭ならフォーマット A、$FC0200-$FC02FF ならフォーマット 2) を積む。
 // どちらも命令のサイクルは数えず、失敗までに足したぶんと例外のサイクルを使う。
 fn bus_fault_exception(c: Cpu30&, m: M68kMMU&) -> i32 {
+    if bus_fault_mmu(m) { return access_fault60(c, m); }   // 060turbo の MMU のアクセスエラー
     let addr = bus_fault_addr(m);
     let write = bus_fault_write(m);
     let aerr = bus_fault_aerr(m);
@@ -654,6 +701,7 @@ fn bus_fault_exception(c: Cpu30&, m: M68kMMU&) -> i32 {
         }
     }
     jump_vector(c, m, v);
+    if g_mmu60 && bus_fault_mmu(m) { return access_fault60(c, m); }   // 060turbo: フレームを積む書き込みが MMU で失敗した
     if bus_fault(m) {
         // 例外のフレームを積む途中でまた失敗した: ダブルバスフォルトで止まる
         bus_clear_fault(m);

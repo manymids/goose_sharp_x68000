@@ -31,6 +31,20 @@ def fam60(n):
     f = family(n)
     return INNER.get(f, f)
 
+# 060turbo の MMU で、読んで書き戻す命令 (Musashi060 の m68ki_rmw_read/write と m68ki_lrmw_read/write を使う処理)。
+# 1: 読み書きとも RMW、2: ロックした RMW (TAS、CAS、CAS2)、3: 最初の読み込み (元の値) だけ普通で、残りが RMW (ADDX などの -(Ay),-(Ax))。
+MEM_EA = ('_ai', '_pi', '_pd', '_di', '_ix', '_aw', '_al', '_pi7', '_pd7')
+def rmw60(n):
+    f = n.split('_')[0]
+    mem = n.endswith(MEM_EA)
+    if f in ('abcd', 'sbcd', 'addx', 'subx'): return 3 if '_mm' in n else 0
+    if f in ('add', 'and', 'or', 'sub') and '_re_' in n: return 1
+    if f in ('eor', 'addi', 'andi', 'ori', 'subi', 'eori', 'addq', 'subq', 'neg', 'negx', 'not', 'nbcd') and mem: return 1
+    if f in ('asl', 'asr', 'lsl', 'lsr', 'rol', 'ror', 'roxl', 'roxr') and mem: return 1
+    if f in ('bchg', 'bclr', 'bset') and mem: return 1
+    if f == 'cas2' or (f in ('cas', 'tas') and mem): return 2
+    return 0
+
 def main():
     n30 = [l.split()[1] for l in open(sys.argv[1])]
     n60 = [l.split()[1] for l in open(sys.argv[2])]
@@ -49,6 +63,12 @@ def main():
         k = fid[over[i]]
         if runs and runs[-1][0] + runs[-1][1] == i and runs[-1][2] == k: runs[-1][1] += 1
         else: runs.append([i, 1, k])
+    rruns = []
+    for i in range(65536):
+        k = rmw60(n60[i])
+        if k == 0: continue
+        if rruns and rruns[-1][0] + rruns[-1][1] == i and rruns[-1][2] == k: rruns[-1][1] += 1
+        else: rruns.append([i, 1, k])
     cruns = []
     for i in range(65536):
         if c40[i] == c60[i]: continue
@@ -75,7 +95,11 @@ def main():
     w('// 68040 とサイクル数が違う命令の並び: 先頭、個数、68060 のサイクル数 (MC68060UM 第 10 章、gen_m60_cycles.py)。')
     w('let CYC60: i32[%d] = [%s];' % (3 * len(cruns), ', '.join(str(x) for r in cruns for x in r)))
     w('')
+    w('// 060turbo の MMU で読んで書き戻す命令の並び: 先頭、個数、種類 (m60_mmu.goose の g_rmw60)。')
+    w('let RMW60: i32[%d] = [%s];' % (3 * len(rruns), ', '.join(str(x) for r in rruns for x in r)))
+    w('')
     w('var g_fam60: u8[>..] = [];')
+    w('var g_rmwtab60: u8[>..] = [];')
     w('var g_tables60 = false;   // g_cyc を 68060 のサイクル数に書き換えている')
     w('')
     w('// CPU を選ぶ。kind: 0 は 68030、1 は 68040、2 は 68060、3 は FPU ありの 68060 (060turbo)。')
@@ -90,12 +114,21 @@ def main():
     w('    g_m60 = kind >= 2;')
     w('    g_m60fpu = kind == 3;')
     w('    sf::g_nan68k = kind == 3;')
+    w('    g_mmu60 = kind == 3;')
     w('    if !g_m60 { return; }')
     w('    if g_fam60.len != 65536 {')
     w('        for _ in 65536 { g_fam60.push(0); }')
     w('        var k: i64 = 0;')
     w('        while k < FAM60.len {')
     w('            for i in FAM60[k + 1] { g_fam60[FAM60[k] + i] = FAM60[k + 2] as! u8; }')
+    w('            k += 3;')
+    w('        }')
+    w('    }')
+    w('    if g_rmwtab60.len != 65536 {')
+    w('        for _ in 65536 { g_rmwtab60.push(0); }')
+    w('        var k: i64 = 0;')
+    w('        while k < RMW60.len {')
+    w('            for i in RMW60[k + 1] { g_rmwtab60[RMW60[k] + i] = RMW60[k + 2] as! u8; }')
     w('            k += 3;')
     w('        }')
     w('    }')

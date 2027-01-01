@@ -10,6 +10,7 @@ import .m30_mmu;
 import .m60_ops;
 import .m60_tables;
 import .m60_fpu;
+import .m60_mmu;
 
 var g_bus = M68kMMU {};
 var g_c = Cpu30 {};
@@ -102,6 +103,7 @@ fn main() {
         if m60 {
             m30::g_s60 = m30::State60 {};
             m30::g_f60 = m30::Fpu60 {};
+            m30::g_atc60 = m30::Atc60 {};
             m30::g_s60.pcr = m30::pcr_write(if m60f { m30::PCR_TURBO } else { m30::PCR_RESET }, v[71]);
             m30::g_s60.buscr = v[72] & 0xA0000000;
         }

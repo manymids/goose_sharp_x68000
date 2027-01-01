@@ -883,6 +883,7 @@ fn bitfield(c: Cpu30&, m: M68kMMU&, op: i32, kind: i32) {
     }
     // メモリ: オフセットは符号付き、バイト単位で番地を進める
     var ea = ea_addr(c, m, mode, reg, 1);
+    if g_mmu60 { bitfield60(c, m, kind, w, ea); return; }   // 060turbo の MMU はフィールドのバイトだけを読み書きする
     var offset: i32 = ((w >> 6) & 31) as! i32;
     if (w & 0x800) != 0 { offset = c.d[offset & 7] as! i32; }
     let full_offset = offset;
@@ -1341,6 +1342,7 @@ fn x_move16(c: Cpu30&, m: M68kMMU&, op: i32) {
 
 // PFLUSH (68040 の F5xx): 何もしない (特権だけ確かめる)。68030 では何もしない。
 fn x_pflush(c: Cpu30&, m: M68kMMU&, op: i32) {
+    if g_m60 { pflush60(c, m, op); return; }
     if g_m40 && !is_super(c) { privilege(c, m); }
 }
 

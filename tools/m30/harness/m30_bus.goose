@@ -75,5 +75,8 @@ fn bus_fault_aerr(m: M68kMMU&) -> bool { return m.fault == 2; }
 fn bus_fault_addr(m: M68kMMU&) -> u32 { return m.faddr; }
 fn bus_fault_write(m: M68kMMU&) -> bool { return m.fwrite; }
 fn bus_clear_fault(m: M68kMMU&) { m.fault = 0; }
+// 68060 の MMU のアクセスエラー (m60_mmu.goose)。3 は物理のバスの失敗と分けるため。
+fn bus_raise_mmu(m: M68kMMU&, a: u32, write: bool) { if m.fault == 0 { m.fault = 3; m.faddr = a; m.fwrite = write; } }
+fn bus_fault_mmu(m: M68kMMU&) -> bool { return m.fault == 3; }
 fn bus_set_fc(m: M68kMMU&, fc: u32) {}
 fn bus_reset_devices(m: M68kMMU&) {}

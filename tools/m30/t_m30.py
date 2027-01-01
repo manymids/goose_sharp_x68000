@@ -106,7 +106,10 @@ def run(binary, lines, args=[]):
         try:
             res = subprocess.run([binary] + args, input='\n'.join(lines[lo:hi]) + '\n', capture_output=True, text=True,
                                  timeout=max(10, (hi - lo) * 0.05)).stdout.split('\n')
-            for i in range(hi - lo): out[lo + i] = res[i] if i < len(res) else ''
+            if len(res) - 1 < hi - lo and hi - lo > 1:
+                # 途中で落ちた (照合プログラムの Musashi060 の MMU の試作は、まれに落ちる): 半分に分けて落ちる行を None にする
+                mid = (lo + hi) // 2; go(lo, mid); go(mid, hi); return
+            for i in range(hi - lo): out[lo + i] = res[i] if i < len(res) and res[i] != '' else None
         except subprocess.TimeoutExpired:
             if hi - lo == 1: return
             mid = (lo + hi) // 2; go(lo, mid); go(mid, hi)
@@ -146,6 +149,10 @@ for i, t in enumerate(tests):
     if a[i] == 'skip': continue
     op = int(t.split()[38 + X], 16)
     why = known_difference(op)
+    # 060turbo: FPU の命令の読み書きが失敗すると、照合プログラムの Musashi060 は「やり直せない」として PC を命令の
+    # 先頭に戻して止まる (試験のバスは RAM と知らせないため。エミュレータの本体では RAM なら普通のアクセスエラー)。
+    # goose はアクセスエラーにする。
+    if M60F and (op & 0xF000) == 0xF000 and a[i].split()[20] == t.split()[20] and b[i].split()[20] != t.split()[20]: why = 'FPU fault, Musashi060 fail-stop'
     if why:
         known[why] = known.get(why, 0) + 1
         continue

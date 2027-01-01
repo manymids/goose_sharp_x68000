@@ -50,6 +50,9 @@ fn bus_fault_aerr(m: M68kMMU&) -> bool { return g_bus_fault.kind == 2; }
 fn bus_fault_addr(m: M68kMMU&) -> u32 { return g_bus_fault.addr; }
 fn bus_fault_write(m: M68kMMU&) -> bool { return g_bus_fault.write; }
 fn bus_clear_fault(m: M68kMMU&) { g_bus_fault = BusFault30 {}; }
+// 68060 の MMU のアクセスエラー (m60_mmu.goose)。番地は 32 ビットのまま。
+fn bus_raise_mmu(m: M68kMMU&, a: u32, write: bool) { if g_bus_fault.kind == 0 { g_bus_fault = BusFault30 { kind: 3, addr: a, write: write }; } }
+fn bus_fault_mmu(m: M68kMMU&) -> bool { return g_bus_fault.kind == 3; }
 fn bus_begin(m: M68kMMU&, sup: bool) {}
 fn bus_set_fc(m: M68kMMU&, fc: u32) {}
 // RESET 命令: arcl の Musashi はリセットの出力をどこにもつないでいない (機器は変わらない)。

@@ -1873,6 +1873,32 @@ fn test_m60_fpu() {
     let frame = m30::g_f60.frame;
     m30::g_f60.frame = 0;
     check("m60 fpu: the record loads back", m30::load60(d[..], true) && m30::g_f60.frame == frame && frame != 0);
+    // 060turbo の MMU: $00xxxxxx は透過変換、$40000000 は表で $3000 へ、$40001000 は書き込み禁止
+    m30::reset60(c);
+    let p .= m30::g_pm;
+    p.itt0 = 0x0000C000; p.dtt0 = 0x0000C000;
+    p.urp = 0x10000; p.srp40 = 0x10000;
+    m30::bus_w32(m, 0x10000 + 0x20 * 4, 0x10200 | 2);
+    m30::bus_w32(m, 0x10200, 0x10400 | 2);
+    m30::bus_w32(m, 0x10400, 0x3000 | 1);
+    m30::bus_w32(m, 0x10404, 0x4000 | 1 | 4);
+    m30::bus_w32(m, 0x3000, 0x12345678);
+    m30::bus_w32(m, 0x08, 0x4500);        // アクセスエラー
+    p.tc = 0x8000;
+    m30::atc60_flush_all(true);
+    m60_run(c, [0x2239, 0x4000, 0x0000]);          // MOVE.L $40000000,D1
+    check_eq("m60 mmu: a read through the page tables finds the physical page", c.d[1], 0x12345678);
+    check("m60 mmu: the page descriptor gets its used bit", (m30::bus_r32(m, 0x10400) & 8) != 0);
+    m60_run(c, [0x23C1, 0x4000, 0x1000]);          // MOVE.L D1,$40001000
+    check("m60 mmu: a write to a write-protected page takes vector 2 with a format 4 frame",
+        c.pc == 0x4500 && c.a[7] == 0x8000 - 16 && m30::bus_r16(m, 0x8000 - 10) == 0x4008 && m30::bus_r32(m, 0x8000 - 8) == 0x40001000
+        && (m30::bus_r32(m, 0x8000 - 4) & 0x00800080) == 0x00800080 && m30::bus_r32(m, 0x8000 - 14) == 0x2000);
+    m60_run(c, [0xF5C9]);                          // PLPAR (A1)
+    c.a[1] = 0x40000010;
+    m60_run(c, [0xF5C9]);
+    check_eq("m60 mmu: PLPAR gives the physical address", c.a[1], 0x3010);
+    p.tc = 0;
+    m30::atc60_flush_all(true);
     m30::select_model(0);
 }
 

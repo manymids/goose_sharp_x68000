@@ -14,6 +14,7 @@ import std;
 import .m30_bus;
 import .m30_cpu;
 import .m30_mmu;
+import .m60_mmu;
 import .m30_ops;
 namespace m30;
 
@@ -63,6 +64,7 @@ fn load60(d: const u8[:], apply: bool) -> bool {
         g_s60.exc_pend = (word60(d, 3) & 3) as! i32;
         g_s60.trace = (word60(d, 3) & 4) != 0;
         g_f60 = Fpu60 {};
+        g_atc60 = Atc60 {};   // ATC は記録しない (読み込んだら空から)
         if d.len == 44 {
             g_f60.frame = word60(d, 4) as! i32;
             g_f60.pend = word60(d, 5) as! i32;
@@ -89,15 +91,23 @@ fn step60(c: Cpu30&, m: M68kMMU&) -> i32 {
     g_s60.xc = 0;
     g_s60.exc_v = -1;
     bus_begin(m, is_super(c));
-    if (c.pc & 1) != 0 { return address_error(c, m); }
+    if (c.pc & 1) != 0 {
+        let r = address_error(c, m);
+        if bus_fault(m) { return bus_fault_exception(c, m); }   // 060turbo: フレームを積む書き込みが MMU で失敗した
+        return r;
+    }
     let op: i32 = fetch16(c, m) as! i32;
     if !bus_fault(m) { c.ir = op; }
+    if g_mmu60 { g_rmw60 = g_rmwtab60[op] as i32; }
     dispatch60(c, m, op);
     if bus_fault(m) { return bus_fault_exception(c, m); }
     // サイクル数は MC68060UM の表から (tools/m30/gen_m60_cycles.py と下の flow60)。Musashi の c.cyc は使わない。
     var used = if g_s60.exc_v >= 0 { exc_cycles(g_s60.exc_v) } else { op_cycles(op) + g_s60.xc + flow60(c, op) };
     if g_s60.exc_pend == 2 { g_s60.exc_pend = 0; }
-    if g_s60.trace { used += trace60(c, m); }
+    if g_s60.trace {
+        used += trace60(c, m);
+        if bus_fault(m) { return bus_fault_exception(c, m); }   // 060turbo: トレースのフレームが MMU で失敗した
+    }
     return used;
 }
 
@@ -157,6 +167,7 @@ fn reset60(c: Cpu30&) {
     let p .= g_pm;
     p.tc = 0; p.urp = 0; p.srp40 = 0; p.itt0 = 0; p.itt1 = 0; p.dtt0 = 0; p.dtt1 = 0;
     p.enabled = false;
+    g_atc60 = Atc60 {};
 }
 
 // 未実装の整数命令 (ベクタ 61、フォーマット 0、命令の先頭の PC)。読んだオペランドはそのまま、
@@ -302,7 +313,7 @@ fn x_movec60_rc(c: Cpu30&, m: M68kMMU&, op: i32) {
         0x000 => { c.sfc = v & 7; },
         0x001 => { c.dfc = v & 7; },
         0x002 => { c.cacr = v & 0xF8E0E000; },
-        0x003 => { p.tc = v & 0xFFFE; },
+        0x003 => { p.tc = v & 0xFFFE; atc60_flush_all(true); },   // TC を書くと ATC は全部消える
         0x004 => { p.itt0 = v & 0xFFFFE364; },
         0x005 => { p.itt1 = v & 0xFFFFE364; },
         0x006 => { p.dtt0 = v & 0xFFFFE364; },

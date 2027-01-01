@@ -96,6 +96,9 @@ int main(void) {
         m68k_set_fpu_enabled(1);   /* 060turbo: FPU あり (PCR の ID が 0x0430、リセットで DFP = 0) */
 #endif
         m68k_pulse_reset();
+#ifdef M60F
+        m68ki_060_mmu_use_host_bus(1);   /* 060turbo: CPU の読み書きを 68060 の MMU に通す (cpu_dispatch.c と同じ) */
+#endif
         m68k_execute(1);  /* eat the reset cycles (executes nothing) */
         nw = 0; memset(wu, 0, sizeof wu);
         for (int i = 0; i < 8; i++) m68k_set_reg(M68K_REG_D0 + i, v[1 + i]);
@@ -126,6 +129,13 @@ int main(void) {
 #endif
 #ifdef M60
         m68k_set_reg(M68K_REG_PCR, v[71]); m68k_set_reg(M68K_REG_BUSCR, v[72]);
+#endif
+#ifdef M60F
+        /* 060turbo の MMU は失敗するとレジスタを命令の前の控えに戻す。割り込みのフレームで失敗したときに
+           前の試験の控えを使わないよう、今の値を控えにする (goose は割り込みの境目の値に戻す) */
+        for (int i = 0; i < 16; i++) m68ki_cpu.dar_save[i] = m68ki_cpu.dar[i];
+        m68ki_cpu.mmu060_sr_save = m68ki_get_sr();
+        m68ki_cpu.ppc = pc;
 #endif
         m68k_set_irq(irq);
         m68ki_cpu.ir = 0; /* 前の試験の IR を持ち越さない (命令の読み込みが失敗したときのフレームに出る) */

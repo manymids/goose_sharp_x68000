@@ -41,6 +41,9 @@ def mmu_state():
     def tt(): return r.getrandbits(32) & ~(0 if r.random() < 0.3 else 0x8000)
     if M40:
         tc = (r.getrandbits(32) & ~0x8000) | (0x8000 if en else 0)
+        # 060turbo: TC の bit 5 (既定の書き込み禁止) を立てると FPU の書き込みが全部失敗し、照合プログラムは
+        # 「やり直せない」と止まる (Musashi060 の試験用の止め方)。FPU の照合ではこのビットを落とす
+        if M60F: tc &= ~0x20
     return [tc, lim(), r.getrandbits(32), lim(), r.getrandbits(32), tt(), tt(), r.getrandbits(16), 1 if en else 0]
 def tt40():
     v = r.getrandbits(32)
@@ -207,15 +210,21 @@ if M60F:
         return ' '.join(f)
     a = [blank(x) for x in a]; b = [blank(x) for x in b]
 bad = {}
+failstop = 0
 for i, t in enumerate(tests):
     if a[i] == b[i]: continue
     if b[i] is None: b[i]='HANG'
     if a[i] == 'skip': continue
     op = int(t.split()[38 + (XX if M40 else 0)], 16)
+    # 060turbo: FPU の命令の読み書きが失敗すると、照合プログラムの Musashi060 は「やり直せない」として PC を命令の
+    # 先頭に戻して止まる (試験のバスは RAM と知らせないため)。goose はアクセスエラーにする。
+    if M60F and a[i].split()[20] == t.split()[20] and b[i].split()[20] != t.split()[20]:
+        failstop += 1; continue
     n = names[op]
     fa, fb = a[i].split(), b[i].split()
     diff = [FIELDS[k] if k < len(FIELDS) else 'mem' for k in range(max(len(fa), len(fb))) if k >= len(fa) or k >= len(fb) or fa[k] != fb[k]]
     bad.setdefault(n, []).append((t, a[i], b[i], diff))
+print('Musashi060 fail-stop (known)', failstop) if M60F else None
 print('oracle-hang', hang, 'skipped', skipped, 'goose-hang', sum(1 for x in b if x is None));print('tests', len(tests), 'mismatch', sum(len(v) for v in bad.values()), 'handlers', len(bad))
 for n, lst in sorted(bad.items(), key=lambda kv: -len(kv[1]))[:int(os.environ.get('SHOW', '25'))]:
     t, x, y, d = lst[0]
