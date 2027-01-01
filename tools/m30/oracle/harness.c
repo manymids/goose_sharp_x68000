@@ -1,6 +1,7 @@
 /* Musashi 68030 / 68040 / 68060 single-step oracle: one test per input line.
  * Built with -DM40 the CPU is a 68040 and each line carries the 040 MMU and FPU registers too.
  * Built with -DM60 (windows_x68k_mcp's Musashi with M68K_EMULATE_060, see build60.sh) the CPU is the
+ * (with -DM60F as well, the FPU of the 060turbo profile is enabled: M68K_EMULATE_060_FPU and fpu060_helper)
  * normal 68060 (no FPU, no MMU) and each line also carries PCR and BUSCR after the 040 registers. */
 #include <stdio.h>
 #include <stdint.h>
@@ -91,6 +92,9 @@ int main(void) {
             int h = find(ck, cu, a); cu[h] = 1; ck[h] = a; cv[h] = w >> 8;
             h = find(ck, cu, a + 1); cu[h] = 1; ck[h] = a + 1; cv[h] = w & 0xFF;
         }
+#ifdef M60F
+        m68k_set_fpu_enabled(1);   /* 060turbo: FPU あり (PCR の ID が 0x0430、リセットで DFP = 0) */
+#endif
         m68k_pulse_reset();
         m68k_execute(1);  /* eat the reset cycles (executes nothing) */
         nw = 0; memset(wu, 0, sizeof wu);

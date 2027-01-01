@@ -21,6 +21,20 @@ struct Fx80 {
 type ::Fx80 = sf::Fx80;
 
 var g_round: i32 = 0;
+// 68060 の FPU だけが使う: 丸めの精度 (80、64、32 ビットの仮数) と例外のフラグ。68040 は精度 80 のまま
+// で、フラグは読まない (Musashi の 68040 は FPSR の例外のバイトを変えない)。
+var g_prec: i32 = 80;
+var g_flags: u32 = 0;
+// true の間は 68060 (fpu060_helper の SOFTFLOAT_68K) の NaN の作り方: 静かなビット (bit 62) だけを立てる
+var g_nan68k: bool = false;
+// true の間は仮数だけを単精度に丸め、指数は拡張精度のまま (FSGLMUL / FSGLDIV の roundSigAndPackFloatx80)
+var g_sig_only: bool = false;
+let FL_INEX: u32 = 1;
+let FL_UNFL: u32 = 2;
+let FL_OVFL: u32 = 4;
+let FL_DZ: u32 = 8;
+let FL_INV: u32 = 16;
+let FL_SNAN: u32 = 32;
 
 let ROUND_RN: i32 = 0;
 let ROUND_RZ: i32 = 1;
@@ -83,7 +97,8 @@ fn rshift_sticky(v: u64, shift: i32) -> u64 {
 // For subnormal exp==0, effective exponent starts at 1.
 fn normalize(exp: i32, sig: u64) -> i32, u64 {
     if sig == 0 { return 0, 0; }
-    var e = if exp == 0 { 1 } else { exp };
+    // 68060 (g_nan68k) では指数 0 の数の位取りが 1 つ小さい (SOFTFLOAT_68K の normalizeFloatx80Subnormal)
+    var e = if exp == 0 { if g_nan68k { 0 } else { 1 } } else { exp };
     let lz = clz64(sig);
     return e - lz, sig << (lz as u64);
 }
@@ -103,7 +118,10 @@ fn should_round_up(sign: u32, lsb: u64, extra: u64, mode: i32) -> bool {
 }
 
 // Round and pack an extended-precision (sign, exp, sig, extra) where sig has bit 63 = 1 (or sig == 0).
+fn is_snan(a: Fx80) -> bool { return is_nan(a) && (a.lo & 0x4000000000000000) == 0; }
+
 fn round_pack_ext(sign: u32, exp_in: i32, sig_in: u64, extra_in: u64) -> Fx80 {
+    if g_nan68k { return round_pack_68k(sign, exp_in, sig_in, extra_in); }
     var exp = exp_in;
     var sig = sig_in;
     var extra = extra_in;
@@ -128,6 +146,7 @@ fn round_pack_ext(sign: u32, exp_in: i32, sig_in: u64, extra_in: u64) -> Fx80 {
             extra = new_extra;
         }
         exp = 0;
+        if extra != 0 { g_flags |= FL_INEX | FL_UNFL; }
         if should_round_up(sign, sig & 1, extra, g_round) {
             sig += 1;
             if sig == 0 {
@@ -141,6 +160,7 @@ fn round_pack_ext(sign: u32, exp_in: i32, sig_in: u64, extra_in: u64) -> Fx80 {
     }
 
     // Normal rounding
+    if extra != 0 { g_flags |= FL_INEX; }
     if should_round_up(sign, sig & 1, extra, g_round) {
         sig += 1;
         if sig == 0 {
@@ -151,6 +171,7 @@ fn round_pack_ext(sign: u32, exp_in: i32, sig_in: u64, extra_in: u64) -> Fx80 {
 
     // Overflow check
     if exp >= 0x7FFF {
+        g_flags |= FL_OVFL | FL_INEX;
         if g_round == ROUND_RZ || (g_round == ROUND_RM && sign == 0) || (g_round == ROUND_RP && sign != 0) {
             return fx_pack(sign, 0x7FFE, 0xFFFFFFFFFFFFFFFF);
         }
@@ -160,15 +181,161 @@ fn round_pack_ext(sign: u32, exp_in: i32, sig_in: u64, extra_in: u64) -> Fx80 {
     return fx_pack(sign, exp, sig);
 }
 
+// 仮数を 24 か 53 ビットで丸める (68060 の FPCR の精度と FSxxx / FDxxx)。指数の範囲は拡張精度のまま。
+// 68060 のための丸め (fpu060_helper の SOFTFLOAT_68K 版 roundAndPackFloatx80 を写したもの)。
+// 68K 版は指数 0 も正規の位取りとして扱い、指数が負になったときだけ非正規化する。
+// 単精度と倍精度では、その形式の指数の範囲を超えると OVFL、下回ると最小の指数に寄せて UNFL。
+fn jam64(a: u64, count: i32) -> u64 {
+    if count == 0 { return a; }
+    if count < 64 { return (a >> (count as u64)) | (if (a << ((64 - count) as u64)) != 0 { 1 } else { 0 }); }
+    return if a != 0 { 1 } else { 0 };
+}
+
+fn round_pack_68k(sign: u32, exp_in: i32, sig0_in: u64, sig1_in: u64) -> Fx80 {
+    var zexp = exp_in;
+    var z0 = sig0_in;
+    var z1 = sig1_in;
+    let rne = g_round == ROUND_RN;
+    if g_sig_only {
+        var rinc: u64 = 0x8000000000;
+        var rmask: u64 = 0xFFFFFFFFFF;
+        if z1 != 0 { z0 |= 1; }
+        if g_round == ROUND_RZ { rinc = 0; }
+        else if g_round == ROUND_RP { rinc = if sign != 0 { 0 } else { rmask }; }
+        else if g_round == ROUND_RM { rinc = if sign != 0 { rmask } else { 0 }; }
+        var rbits = z0 & rmask;
+        if zexp >= 0x7FFE || zexp < 0 {
+            if zexp > 0x7FFE || (zexp == 0x7FFE && z0 + rinc < z0) {
+                g_flags |= FL_OVFL;
+                if (z0 & rmask) != 0 { g_flags |= FL_INEX; }
+                if g_round == ROUND_RZ || (sign != 0 && g_round == ROUND_RP) || (sign == 0 && g_round == ROUND_RM) {
+                    return fx_pack(sign, 0x7FFE, 0xFFFFFFFFFFFFFFFF);
+                }
+                return fx_pack(sign, 0x7FFF, 0);
+            }
+            if zexp < 0 {
+                g_flags |= FL_UNFL;
+                z0 = jam64(z0, -zexp);
+                zexp = 0;
+                rbits = z0 & rmask;
+                if rbits != 0 { g_flags |= FL_INEX; }
+                z0 += rinc;
+                if rne && rbits == rinc { rmask |= rinc << 1; }
+                z0 &= ~rmask;
+                return fx_pack(sign, zexp, z0);
+            }
+        }
+        if rbits != 0 { g_flags |= FL_INEX; }
+        z0 += rinc;
+        if z0 < rinc { zexp += 1; z0 = INT_BIT; }
+        let ri = rmask + 1;
+        if rne && (rbits << 1) == ri { rmask |= ri; }
+        z0 &= ~rmask;
+        if z0 == 0 { zexp = 0; }
+        return fx_pack(sign, zexp, z0);
+    }
+    if g_prec == 32 || g_prec == 64 {
+        var rinc: u64 = if g_prec == 64 { 0x400 } else { 0x8000000000 };
+        var rmask: u64 = if g_prec == 64 { 0x7FF } else { 0xFFFFFFFFFF };
+        let off: i32 = if g_prec == 64 { 0x3C00 } else { 0x3F80 };
+        if z1 != 0 { z0 |= 1; }
+        if g_round == ROUND_RZ { rinc = 0; }
+        else if g_round == ROUND_RP { rinc = if sign != 0 { 0 } else { rmask }; }
+        else if g_round == ROUND_RM { rinc = if sign != 0 { rmask } else { 0 }; }
+        var rbits = z0 & rmask;
+        if (0x7FFE - off) < zexp || (zexp == 0x7FFE - off && z0 + rinc < z0) {
+            g_flags |= FL_OVFL;
+            if (z0 & rmask) != 0 { g_flags |= FL_INEX; }
+            if g_round == ROUND_RZ || (sign != 0 && g_round == ROUND_RP) || (sign == 0 && g_round == ROUND_RM) {
+                return fx_pack(sign, 0x7FFE - off, ~rmask);
+            }
+            return fx_pack(sign, 0x7FFF, 0);
+        }
+        if zexp < off + 1 {
+            // その形式の最小の指数に寄せ、仮数は右へずらしたまま (正規化しない)
+            g_flags |= FL_UNFL;
+            z0 = jam64(z0, off + 1 - zexp);
+            zexp = off + 1;
+            rbits = z0 & rmask;
+            if rbits != 0 { g_flags |= FL_INEX; }
+            z0 += rinc;
+            let ri = rmask + 1;
+            if rne && (rbits << 1) == ri { rmask |= ri; }
+            z0 &= ~rmask;
+            return fx_pack(sign, zexp, z0);
+        }
+        if rbits != 0 { g_flags |= FL_INEX; }
+        z0 += rinc;
+        if z0 < rinc { zexp += 1; z0 = INT_BIT; }
+        let ri = rmask + 1;
+        if rne && (rbits << 1) == ri { rmask |= ri; }
+        z0 &= ~rmask;
+        if z0 == 0 { zexp = 0; }
+        return fx_pack(sign, zexp, z0);
+    }
+    var inc = false;
+    if rne { inc = (z1 & INT_BIT) != 0; }
+    else if g_round == ROUND_RP { inc = sign == 0 && z1 != 0; }
+    else if g_round == ROUND_RM { inc = sign != 0 && z1 != 0; }
+    if zexp >= 0x7FFE || zexp < 0 {
+        if zexp > 0x7FFE || (zexp == 0x7FFE && z0 == 0xFFFFFFFFFFFFFFFF && inc) {
+            return overflow_68k(sign, zexp, z0, z1, 0);
+        }
+        if zexp < 0 {
+            g_flags |= FL_UNFL;
+            let c = -zexp;
+            if c < 64 {
+                z1 = (z0 << ((64 - c) as u64)) | (if z1 != 0 { 1 } else { 0 });
+                z0 = z0 >> (c as u64);
+            } else if c == 64 {
+                z1 = z0 | (if z1 != 0 { 1 } else { 0 });
+                z0 = 0;
+            } else {
+                z1 = if (z0 | z1) != 0 { 1 } else { 0 };
+                z0 = 0;
+            }
+            zexp = 0;
+            if z1 != 0 { g_flags |= FL_INEX; }
+            inc = false;
+            if rne { inc = (z1 & INT_BIT) != 0; }
+            else if g_round == ROUND_RP { inc = sign == 0 && z1 != 0; }
+            else if g_round == ROUND_RM { inc = sign != 0 && z1 != 0; }
+            if inc {
+                z0 += 1;
+                if (z1 << 1) == 0 && rne { z0 &= ~(1 as u64); }
+            }
+            return fx_pack(sign, zexp, z0);
+        }
+    }
+    if z1 != 0 { g_flags |= FL_INEX; }
+    if inc {
+        z0 += 1;
+        if z0 == 0 { zexp += 1; z0 = INT_BIT; }
+        else if (z1 << 1) == 0 && rne { z0 &= ~(1 as u64); }
+    } else if z0 == 0 { zexp = 0; }
+    return fx_pack(sign, zexp, z0);
+}
+
+fn overflow_68k(sign: u32, zexp: i32, z0: u64, z1: u64, rmask: u64) -> Fx80 {
+    g_flags |= FL_OVFL;
+    if (z0 & rmask) != 0 || z1 != 0 { g_flags |= FL_INEX; }
+    if g_round == ROUND_RZ || (sign != 0 && g_round == ROUND_RP) || (sign == 0 && g_round == ROUND_RM) {
+        return fx_pack(sign, 0x7FFE, ~rmask);
+    }
+    return fx_pack(sign, 0x7FFF, 0);
+}
+
 // Propagate NaN (quietening signaling NaNs).
 fn propagate_nan(a: Fx80, b: Fx80) -> Fx80 {
+    if is_snan(a) || is_snan(b) { g_flags |= FL_SNAN; }
+    let q: u64 = if g_nan68k { 0x4000000000000000 } else { 0xC000000000000000 };
     if is_nan(a) {
-        return Fx80 { hi: a.hi, lo: a.lo | 0xC000000000000000 };
+        return Fx80 { hi: a.hi, lo: a.lo | q };
     }
     if is_nan(b) {
-        return Fx80 { hi: b.hi, lo: b.lo | 0xC000000000000000 };
+        return Fx80 { hi: b.hi, lo: b.lo | q };
     }
-    return fx_qnan();
+    g_flags |= FL_INV; return fx_qnan();
 }
 
 // Unsigned 64x64 -> 128-bit product (hi, lo).
@@ -292,6 +459,7 @@ fn to_f32(a: Fx80) -> u32 {
     let sig = a.lo;
     if exp == 0x7FFF {
         if (sig << 1) != 0 {
+            if (sig & 0x4000000000000000) == 0 { g_flags |= FL_SNAN; }
             let payload = ((sig >> 40) as! u32) & 0x7FFFFF;
             return (sign << 31) | 0x7FC00000 | payload;
         }
@@ -306,6 +474,7 @@ fn to_f32(a: Fx80) -> u32 {
         let shifted = rshift_sticky(nsig, shift);
         let mant = (shifted >> 40) as! u32;
         let extra = shifted << 24;
+        if extra != 0 { g_flags |= FL_INEX | FL_UNFL; }
         var res = mant;
         if should_round_up(sign, (res & 1), extra, g_round) {
             res += 1;
@@ -315,6 +484,7 @@ fn to_f32(a: Fx80) -> u32 {
 
     var mant = ((nsig >> 40) as! u32) & 0x7FFFFF;
     let extra = nsig << 24;
+    if extra != 0 { g_flags |= FL_INEX; }
     if should_round_up(sign, (mant & 1), extra, g_round) {
         mant += 1;
         if mant >= 0x800000 {
@@ -323,6 +493,7 @@ fn to_f32(a: Fx80) -> u32 {
         }
     }
     if fexp >= 0xFF {
+        g_flags |= FL_OVFL | FL_INEX;
         if g_round == ROUND_RZ || (g_round == ROUND_RM && sign == 0) || (g_round == ROUND_RP && sign != 0) {
             return (sign << 31) | 0x7F7FFFFF;
         }
@@ -337,6 +508,7 @@ fn to_f64(a: Fx80) -> u64 {
     let sig = a.lo;
     if exp == 0x7FFF {
         if (sig << 1) != 0 {
+            if (sig & 0x4000000000000000) == 0 { g_flags |= FL_SNAN; }
             let payload = (sig >> 11) & 0x000FFFFFFFFFFFFF;
             return (sign << 63) | 0x7FF8000000000000 | payload;
         }
@@ -351,6 +523,7 @@ fn to_f64(a: Fx80) -> u64 {
         let shifted = rshift_sticky(nsig, shift);
         var mant = shifted >> 11;
         let extra = shifted << 53;
+        if extra != 0 { g_flags |= FL_INEX | FL_UNFL; }
         if should_round_up(sign as! u32, mant & 1, extra, g_round) {
             mant += 1;
         }
@@ -359,6 +532,7 @@ fn to_f64(a: Fx80) -> u64 {
 
     var mant = (nsig >> 11) & 0x000FFFFFFFFFFFFF;
     let extra = nsig << 53;
+    if extra != 0 { g_flags |= FL_INEX; }
     if should_round_up(sign as! u32, mant & 1, extra, g_round) {
         mant += 1;
         if mant >= 0x0010000000000000 {
@@ -367,6 +541,7 @@ fn to_f64(a: Fx80) -> u64 {
         }
     }
     if dexp >= 0x7FF {
+        g_flags |= FL_OVFL | FL_INEX;
         if g_round == ROUND_RZ || (g_round == ROUND_RM && sign == 0) || (g_round == ROUND_RP && sign != 0) {
             return (sign << 63) | 0x7FEFFFFFFFFFFFFF;
         }
@@ -478,7 +653,7 @@ fn add_signed(a: Fx80, b: Fx80, flip_b: u32) -> Fx80 {
     let sb = fx_sign(b) ^ flip_b;
 
     if is_inf(a) {
-        if is_inf(b) && sa != sb { return fx_qnan(); }
+        if is_inf(b) && sa != sb { g_flags |= FL_INV; return fx_qnan(); }
         return fx_inf(sa);
     }
     if is_inf(b) { return fx_inf(sb); }
@@ -488,6 +663,11 @@ fn add_signed(a: Fx80, b: Fx80, flip_b: u32) -> Fx80 {
     if za && zb {
         let zsign: u32 = if sa == sb { sa } else if g_round == ROUND_RM { 1 } else { 0 };
         return fx_zero(zsign);
+    }
+    if g_nan68k {
+        // 68060: 0 を足しても、もう一方は丸めの精度で丸め直す
+        if za { let e, m = normalize(fx_exp(b), b.lo); return round_pack_ext(sb, e, m, 0); }
+        if zb { let e, m = normalize(fx_exp(a), a.lo); return round_pack_ext(sa, e, m, 0); }
     }
     if za { return fx_pack(sb, fx_exp(b), b.lo); }
     if zb { return a; }
@@ -510,7 +690,10 @@ fn mul(a: Fx80, b: Fx80) -> Fx80 {
     let sign = fx_sign(a) ^ fx_sign(b);
 
     if is_inf(a) || is_inf(b) {
-        if a.lo == 0 || b.lo == 0 { return fx_qnan(); }
+        // 68060 の無限大は仮数が 0 なので、0 かどうかは指数でも見る
+        let za = a.lo == 0 && !(g_nan68k && is_inf(a));
+        let zb = b.lo == 0 && !(g_nan68k && is_inf(b));
+        if za || zb { g_flags |= FL_INV; return fx_qnan(); }
         return fx_inf(sign);
     }
     if a.lo == 0 || b.lo == 0 {
@@ -538,14 +721,15 @@ fn div(a: Fx80, b: Fx80) -> Fx80 {
     let sign = fx_sign(a) ^ fx_sign(b);
 
     if is_inf(a) {
-        if is_inf(b) { return fx_qnan(); }
+        if is_inf(b) { g_flags |= FL_INV; return fx_qnan(); }
         return fx_inf(sign);
     }
     if is_inf(b) {
         return fx_zero(sign);
     }
     if b.lo == 0 {
-        if a.lo == 0 { return fx_qnan(); }
+        if a.lo == 0 { g_flags |= FL_INV; return fx_qnan(); }
+        g_flags |= FL_DZ;
         return fx_inf(sign);
     }
     if a.lo == 0 {
@@ -606,7 +790,7 @@ fn div(a: Fx80, b: Fx80) -> Fx80 {
 
 fn rem(a: Fx80, b: Fx80) -> Fx80 {
     if is_nan(a) || is_nan(b) { return propagate_nan(a, b); }
-    if is_inf(a) || b.lo == 0 { return fx_qnan(); }
+    if is_inf(a) || b.lo == 0 { g_flags |= FL_INV; return fx_qnan(); }
     if is_inf(b) || a.lo == 0 { return a; }
 
     var sign = fx_sign(a);
@@ -694,7 +878,7 @@ fn sqrt(a: Fx80) -> Fx80 {
     if is_nan(a) { return propagate_nan(a, a); }
     let sign = fx_sign(a);
     if a.lo == 0 { return a; } // +0 -> +0, -0 -> -0
-    if sign != 0 { return fx_qnan(); }
+    if sign != 0 { g_flags |= FL_INV; return fx_qnan(); }
     if is_inf(a) { return a; }
 
     let ea, ma = normalize(fx_exp(a), a.lo);

@@ -6,7 +6,8 @@ FILT = (int(sys.argv[3], 16), int(sys.argv[4], 16)) if len(sys.argv) > 4 else No
 ORACLE = os.environ.get('ORACLE', 'tools/m30/oracle/out/m30')
 GOOSE = os.environ.get('G30', 'tools/m30/out/t30')
 names = [l.split()[1] for l in open(os.environ.get('OPMAP', os.path.join(os.path.dirname(ORACLE), 'opmap.txt')))]
-M60 = os.environ.get('M60') == '1'   # 68060 (照合プログラムは windows_x68k_mcp の Musashi を -DM60、Goose は --m60)
+M60F = os.environ.get('M60F') == '1'   # FPU ありの 68060 (060turbo。照合プログラムは m60f、Goose は --m60f)
+M60 = os.environ.get('M60') == '1' or M60F   # 68060 (照合プログラムは windows_x68k_mcp の Musashi を -DM60、Goose は --m60)
 M40 = os.environ.get('M40') == '1' or M60   # 68040 (照合プログラムは -DM40、Goose は --m40)
 X = 36 if M60 else 34 if M40 else 0
 EXCLUDE = set() if os.environ.get('FPU') == '1' or not M40 or M60 else {'040fpu0_32', '040fpu1_32'}
@@ -115,7 +116,7 @@ a = run(ORACLE, tests)
 keep = [i for i in range(len(tests)) if a[i] is not None]
 hang = len(tests) - len(keep)
 tests = [tests[i] for i in keep]; a = [a[i] for i in keep]
-b = run(GOOSE, tests, ['--m60'] if M60 else ['--m40'] if M40 else [])
+b = run(GOOSE, tests, ['--m60f'] if M60F else ['--m60'] if M60 else ['--m40'] if M40 else [])
 b = [x if x is not None else 'HANG' for x in b]
 FIELDS = ['d0','d1','d2','d3','d4','d5','d6','d7','a0','a1','a2','a3','a4','a5','a6','a7','usp','isp','msp','sr','pc','vbr','sfc','dfc','cacr','caar','cyc','nw','tc','crpl','crpa','srpl','srpa','tt0','tt1','mmusr','pmmu']
 if M40:

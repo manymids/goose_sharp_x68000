@@ -9,6 +9,7 @@ import .m30_tables;
 import .m30_mmu;
 import .m60_ops;
 import .m60_tables;
+import .m60_fpu;
 
 var g_bus = M68kMMU {};
 var g_c = Cpu30 {};
@@ -45,8 +46,9 @@ fn main() {
     m30::init_tables();
     var m40 = false;
     var m60 = false;
-    for a in args() { if a == "--m40" { m40 = true; } if a == "--m60" { m40 = true; m60 = true; } }
-    m30::select_model(if m60 { 2 } else if m40 { 1 } else { 0 });
+    var m60f = false;
+    for a in args() { if a == "--m40" { m40 = true; } if a == "--m60" { m40 = true; m60 = true; } if a == "--m60f" { m40 = true; m60 = true; m60f = true; } }
+    m30::select_model(if m60f { 3 } else if m60 { 2 } else if m40 { 1 } else { 0 });
     let X: i64 = if m60 { 36 } else if m40 { 34 } else { 0 };
     var input: u8[>..] = [];
     read_stdin(input);
@@ -99,7 +101,8 @@ fn main() {
         }
         if m60 {
             m30::g_s60 = m30::State60 {};
-            m30::g_s60.pcr = m30::pcr_write(m30::PCR_RESET, v[71]);
+            m30::g_f60 = m30::Fpu60 {};
+            m30::g_s60.pcr = m30::pcr_write(if m60f { m30::PCR_TURBO } else { m30::PCR_RESET }, v[71]);
             m30::g_s60.buscr = v[72] & 0xA0000000;
         }
         // Musashi の m68k_execute(1) と同じ: 割り込みを見てから、使ったサイクルが 1 を超えるまで命令を続ける。

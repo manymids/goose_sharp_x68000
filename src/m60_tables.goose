@@ -8,6 +8,7 @@ import .m30_cpu;
 import .m30_ops;
 import .m30_tables;
 import .m60_ops;
+import .m60_fpu;
 namespace m30;
 
 // 上書きする命令の並び: 先頭、個数、種類 (下の dispatch60 の番号)。
@@ -19,7 +20,7 @@ let CYC60: i32[5169] = [0, 8, 1, 16, 24, 1, 40, 18, 2, 60, 1, 1, 64, 8, 1, 80, 2
 var g_fam60: u8[>..] = [];
 var g_tables60 = false;   // g_cyc を 68060 のサイクル数に書き換えている
 
-// CPU を選ぶ。kind: 0 は 68030、1 は 68040、2 は 68060。
+// CPU を選ぶ。kind: 0 は 68030、1 は 68040、2 は 68060、3 は FPU ありの 68060 (060turbo)。
 fn select_model(kind: i32) {
     if g_tables60 {
         // 68060 で書き換えた表を作り直す
@@ -28,7 +29,9 @@ fn select_model(kind: i32) {
         g_tables60 = false;
     }
     select_cpu(kind >= 1);
-    g_m60 = kind == 2;
+    g_m60 = kind >= 2;
+    g_m60fpu = kind == 3;
+    sf::g_nan68k = kind == 3;
     if !g_m60 { return; }
     if g_fam60.len != 65536 {
         for _ in 65536 { g_fam60.push(0); }

@@ -1835,6 +1835,47 @@ fn m60_cyc(c: Cpu30&, sr: u32, words: u32[:]) -> u32 {
     return m30::step(c, m) as! u32;
 }
 
+// 060turbo の FPU (m60_fpu.goose)。演算は Musashi060 の fpu060_helper (SOFTFLOAT_68K) と合わせてある。
+fn test_m60_fpu() {
+    fresh();
+    let m .= g_mmu;
+    m30::bus_clear_fault(m);
+    m30::select_model(3);
+    var c = Cpu30 {};
+    m30::reset60(c);
+    for v in 64 { m30::bus_w32(m, (v as! u32) * 4, 0x4000); }
+    m30::bus_w32(m, 55 * 4, 0x4400);      // 未対応のデータ型
+    m60_run(c, [0x4E7A, 0x0808]);          // MOVEC PCR,D0
+    check_eq("m60 fpu: PCR reads 68060 revision 0 with the FPU on", c.d[0], 0x04300100);
+    m60_run(c, [0xF23C, 0x4000, 0x0000, 0x0003]);   // FMOVE.L #3,FP0
+    m60_run(c, [0xF23C, 0x4080, 0x0000, 0x0002]);   // FMOVE.L #2,FP1
+    check("m60 fpu: FMOVE.L #3,FP0 loads 3.0", c.fp_hi[0] == 0x4000 && c.fp_lo[0] == 0xC000000000000000);
+    let cyc_add = m60_cyc(c, 0x2700, [0xF200, 0x0422]);   // FADD.X FP1,FP0
+    check("m60 fpu: FADD.X FP1,FP0 gives 5.0", c.fp_hi[0] == 0x4001 && c.fp_lo[0] == 0xA000000000000000);
+    check_eq("m60 fpu: FADD FPn is 3 cycles (table 10-25)", cyc_add, 3);
+    m60_run(c, [0xF201, 0x6000]);          // FMOVE.L FP0,D1
+    check_eq("m60 fpu: FMOVE.L FP0,D1 stores 5", c.d[1], 5);
+    m60_run(c, [0xF23C, 0x4100, 0x0000, 0x0000]);   // FMOVE.L #0,FP2
+    let cyc_div = m60_cyc(c, 0x2700, [0xF200, 0x0820]);   // FDIV.X FP2,FP0
+    check("m60 fpu: 5 / 0 is +infinity with a zero mantissa and DZ set",
+        c.fp_hi[0] == 0x7FFF && c.fp_lo[0] == 0 && (c.fpsr & 0x0400) != 0 && (c.fpsr & 0x02000000) != 0);
+    check_eq("m60 fpu: FDIV FPn is 37 cycles (table 10-25)", cyc_div, 37);
+    m60_run(c, [0xF23C, 0x4100, 0x0000, 0x0010]);   // FMOVE.L #16,FP2
+    let cyc_sqrt = m60_cyc(c, 0x2700, [0xF200, 0x0904]);   // FSQRT.X FP2,FP2
+    check("m60 fpu: FSQRT 16 is 4", c.fp_hi[2] == 0x4001 && c.fp_lo[2] == 0x8000000000000000);
+    check_eq("m60 fpu: FSQRT FPn is 68 cycles (table 10-25)", cyc_sqrt, 68);
+    m60_run(c, [0xF23C, 0x4580, 0x0000, 0x0001]);   // FMOVE.S #(denormal),FP3
+    check_eq("m60 fpu: a denormal single operand takes vector 55", c.pc, 0x4400);
+    // 状態の記録に FPU の状態 (FSAVE のフレームの種類) が入り、戻せる
+    var d: u8[>..] = [];
+    m30::save60(d);
+    check_eq("m60 fpu: the 68060 record is 44 bytes with the FPU state", d.len as! u32, 44);
+    let frame = m30::g_f60.frame;
+    m30::g_f60.frame = 0;
+    check("m60 fpu: the record loads back", m30::load60(d[..], true) && m30::g_f60.frame == frame && frame != 0);
+    m30::select_model(0);
+}
+
 fn test_m60_cycles() {
     fresh();
     let m .= g_mmu;
@@ -2165,6 +2206,7 @@ fn main() {
     test_m40_fpu();
     test_m60();
     test_m60_cycles();
+    test_m60_fpu();
     test_m30_ec030();
     test_spc030();
     test_ppu_line();

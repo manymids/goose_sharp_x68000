@@ -17,7 +17,8 @@ import .m30_mmu;
 import .m30_ops;
 namespace m30;
 
-let PCR_RESET: u32 = 0x04310102;   // 68060 (0x0431)、版 1、DFP (FPU なし)、ESS
+let PCR_RESET: u32 = 0x04310102;   // FPU なしの 68060 (0x0431)、版 1、DFP (FPU なし)
+let PCR_TURBO: u32 = 0x04300100;   // FPU ありの 68060 (060turbo)
 
 // 68060 だけが持つ状態。Cpu30 の形 (保存した状態のファイルの形) を変えないように、別に持つ。
 // 保存した状態には x68k_state.goose の native の 4 つ目の記録として入る (68060 のときだけ)。
@@ -38,6 +39,11 @@ fn save60(out: u8[>..]&) {
     for v in [STATE60_MAGIC, g_s60.pcr, g_s60.buscr, ((g_s60.exc_pend & 3) as! u32) | (if g_s60.trace { 4 } else { 0 })] {
         out.push((v >> 24) as! u8); out.push((v >> 16) as! u8); out.push((v >> 8) as! u8); out.push(v as! u8);
     }
+    // FPU (060turbo) の状態。FPU なしの 68060 でも同じ長さで書く
+    let f = g_f60;
+    for v in [f.frame as! u32, f.pend as! u32, if f.pend_dt { 1 } else { 0 }, f.fs0, f.fs1, f.fs2, f.latch] {
+        out.push((v >> 24) as! u8); out.push((v >> 16) as! u8); out.push((v >> 8) as! u8); out.push(v as! u8);
+    }
 }
 
 fn word60(d: const u8[:], k: i64) -> u32 {
@@ -48,12 +54,24 @@ fn word60(d: const u8[:], k: i64) -> u32 {
 
 // 正しい記録なら true。apply のときだけ g_s60 を置き換える。
 fn load60(d: const u8[:], apply: bool) -> bool {
-    if d.len != 16 || word60(d, 0) != STATE60_MAGIC || (word60(d, 3) & ~7) != 0 { return false; }
+    // 16 バイトは FPU の状態を持たない古い記録 (FPU は NULL に戻す)、44 バイトは FPU の状態つき
+    if (d.len != 16 && d.len != 44) || word60(d, 0) != STATE60_MAGIC || (word60(d, 3) & ~7) != 0 { return false; }
+    if d.len == 44 && (word60(d, 4) > 2 || word60(d, 6) > 1 || word60(d, 10) > 7 || word60(d, 5) > 255) { return false; }
     if apply {
         g_s60.pcr = word60(d, 1);
         g_s60.buscr = word60(d, 2);
         g_s60.exc_pend = (word60(d, 3) & 3) as! i32;
         g_s60.trace = (word60(d, 3) & 4) != 0;
+        g_f60 = Fpu60 {};
+        if d.len == 44 {
+            g_f60.frame = word60(d, 4) as! i32;
+            g_f60.pend = word60(d, 5) as! i32;
+            g_f60.pend_dt = word60(d, 6) != 0;
+            g_f60.fs0 = word60(d, 7);
+            g_f60.fs1 = word60(d, 8);
+            g_f60.fs2 = word60(d, 9);
+            g_f60.latch = word60(d, 10);
+        }
     }
     return true;
 }
@@ -127,6 +145,8 @@ fn trace60(c: Cpu30&, m: M68kMMU&) -> i32 {
 // リセットのときの 68060 のレジスタ。
 fn reset60(c: Cpu30&) {
     g_s60 = State60 {};
+    if g_m60fpu { g_s60.pcr = PCR_TURBO; }   // FPU あり: 68060 (0x0430)、版 1、DFP = 0
+    g_f60 = Fpu60 {};
     c.cacr = 0;
     c.caar = 0;
     c.sfc = 0;
@@ -569,6 +589,7 @@ fn fpu60_decode(c: Cpu30&, m: M68kMMU&, op: i32) -> i64 {
 }
 
 fn x_fpu60(c: Cpu30&, m: M68kMMU&, op: i32) {
+    if g_m60fpu { fpu60_on(c, m, op); return; }   // 060turbo (m60_fpu.goose)
     let r = fpu60_decode(c, m, op);
     if r == -2 { return; }
     if r == -1 { line1111(c, m); return; }

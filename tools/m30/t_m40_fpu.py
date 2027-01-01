@@ -9,6 +9,8 @@ ORACLE = os.environ.get('ORACLE', 'tools/m30/oracle/out/m40')
 GOOSE = os.environ.get('G30', 'tools/m30/out/t30')
 names = [l.split()[1] for l in open(os.environ.get('OPMAP', os.path.join(os.path.dirname(ORACLE), 'opmap.txt')))]
 M40 = True   # 68040 (照合プログラムは -DM40、Goose は --m40)
+M60F = os.environ.get('M60F') == '1'   # FPU ありの 68060 (照合プログラムは m60f、Goose は --m60f)
+XX = 36 if M60F else 34
 EXCLUDE = set() if os.environ.get('FPU') == '1' or not M40 else {'040fpu0_32', '040fpu1_32'}
 ops = [i for i in range(65536) if names[i] not in EXCLUDE and (FILT is None or (i & FILT[0]) == FILT[1])]
 r = random.Random(SEED)
@@ -102,6 +104,10 @@ while len(tests) < N:
     mmu = mmu_state()
     m4 = m40_state()
     mmu += m4
+    if M60F:
+        # PCR (ほとんどは FPU を使える状態) と BUSCR
+        pcr = r.getrandbits(32) & (~2 if r.random() < 0.9 else ~0)
+        mmu += [pcr, r.getrandbits(32)]
     kind = r.random()
     md, rg = ea_any()
     code=[]
@@ -188,16 +194,24 @@ a = run(ORACLE, tests)
 keep=[i for i in range(len(tests)) if a[i] is not None]
 hang=len(tests)-len(keep)
 tests=[tests[i] for i in keep]; a=[a[i] for i in keep]
-b = run(GOOSE, tests, ['--m40'])
+b = run(GOOSE, tests, ['--m60f'] if M60F else ['--m40'])
 FIELDS = ['d0','d1','d2','d3','d4','d5','d6','d7','a0','a1','a2','a3','a4','a5','a6','a7','usp','isp','msp','sr','pc','vbr','sfc','dfc','cacr','caar','cyc','nw','tc','crpl','crpa','srpl','srpa','tt0','tt1','mmusr','pmmu']
 if M40:
     FIELDS += ['urp','srp','itt0','itt1','dtt0','dtt1','mmusr40','fpcr','fpsr','fpiar'] + ['fp%d%s' % (i, x) for i in range(8) for x in ('e', 'h', 'l')]
+if M60F:
+    FIELDS += ['pcr', 'buscr']
+    def blank(x):
+        if x in (None, 'skip'): return x
+        f = x.split()
+        if len(f) > 26: f[18] = '-'; f[26] = '-'   # 68060 に MSP はない。サイクル数は MC68060UM の表 (Musashi とは比べない)
+        return ' '.join(f)
+    a = [blank(x) for x in a]; b = [blank(x) for x in b]
 bad = {}
 for i, t in enumerate(tests):
     if a[i] == b[i]: continue
     if b[i] is None: b[i]='HANG'
     if a[i] == 'skip': continue
-    op = int(t.split()[38 + (34 if M40 else 0)], 16)
+    op = int(t.split()[38 + (XX if M40 else 0)], 16)
     n = names[op]
     fa, fb = a[i].split(), b[i].split()
     diff = [FIELDS[k] if k < len(FIELDS) else 'mem' for k in range(max(len(fa), len(fb))) if k >= len(fa) or k >= len(fb) or fa[k] != fb[k]]
@@ -208,3 +222,7 @@ for n, lst in sorted(bad.items(), key=lambda kv: -len(kv[1]))[:int(os.environ.ge
     print('%-22s %4d  diff=%s' % (n, len(lst), ','.join(sorted(set(d), key=d.index))[:60]))
     if os.environ.get('V'):
         print('   in :', t); print('   mus:', x); print('   goo:', y)
+if os.environ.get('DUMP'):
+    with open(os.environ['DUMP'], 'w') as f:
+        for n, lst in bad.items():
+            for t, x, y, d in lst: f.write('%s\n%s\n%s\n' % (t, x, y))
