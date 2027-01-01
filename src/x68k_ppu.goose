@@ -21,6 +21,12 @@ struct X68kPPU {
     txt_line: u32[1024] = [0; 1024],
     sp_line: u32[1024] = [0; 1024],
     fb: u32[FB_PIXELS] = [0; FB_PIXELS],
+    // The 512 palette entries ($E82000-$E823FF) as ARGB for pal_contrast, and the
+    // raw words they came from. refresh_palette converts only the entries that
+    // changed, instead of every entry on every line.
+    pal_argb: u32[512] = [0; 512],
+    pal_raw: u16[512] = [0; 512],
+    pal_contrast: i32 = -1,
     screen_w: i32 = 768,
     screen_h: i32 = 512,
     frame_ready: bool = false,
@@ -67,6 +73,21 @@ inline fn bg_u16(mmu: M68kMMU&, off: i64) -> i32 {
     return (((mmu.bgreg[off] as u32) << 8) | (mmu.bgreg[off + 1])) as i32;
 }
 
+// Bring pal_argb up to date with the palette RAM and the contrast. Each entry is
+// x68k_color_to_argb of its word, as the renderers computed it per line before.
+fn refresh_palette(ppu: X68kPPU&, mmu: M68kMMU&, contrast: u8) {
+    let c = contrast as i32;
+    let all = c != ppu.pal_contrast;
+    ppu.pal_contrast = c;
+    for i in 512 {
+        let raw = read_u16_be(mmu.pal[..], i * 2);
+        if all || raw != ppu.pal_raw[i] {
+            ppu.pal_raw[i] = raw;
+            ppu.pal_argb[i] = x68k_color_to_argb(raw, contrast);
+        }
+    }
+}
+
 // ---- Text VRAM scanline renderer ----
 
 fn render_text_line(ppu: X68kPPU&, mmu: M68kMMU&, width: i32, sy: i32, contrast: u8) {
@@ -75,10 +96,7 @@ fn render_text_line(ppu: X68kPPU&, mmu: M68kMMU&, width: i32, sy: i32, contrast:
     let row_off: i64 = (ty as i64) * 128;
 
     var pal_argb: u32[16] = [0; 16];
-    for p in 16 {
-        let raw = read_u16_be(mmu.pal[..], 0x200 + p * 2);
-        pal_argb[p] = x68k_color_to_argb(raw, contrast);
-    }
+    for p in 16 { pal_argb[p] = ppu.pal_argb[256 + p]; }
 
     for x in width {
         let tx = (sx + (x)) & 1023;
@@ -131,10 +149,7 @@ fn render_graphic_line(ppu: X68kPPU&, mmu: M68kMMU&, width: i32, sy: i32, contra
 
     // Build 256-entry graphic palette cache
     var gpal: u32[256] = [0; 256];
-    for i in 256 {
-        let raw = read_u16_be(mmu.pal[..], i * 2);
-        gpal[i] = x68k_color_to_argb(raw, contrast);
-    }
+    for i in 256 { gpal[i] = ppu.pal_argb[i]; }
 
     // 256-color mode (2 pages: page 0 = low byte, page 1 = high byte)
     if depth == 1 || depth == 2 {
@@ -350,10 +365,7 @@ fn render_sprite_bg_line(ppu: X68kPPU&, mmu: M68kMMU&, width: i32, sy: i32, cont
     }
 
     var sp_pal: u32[256] = [0; 256];
-    for i in 256 {
-        let raw = read_u16_be(mmu.pal[..], 0x200 + i * 2);
-        sp_pal[i] = x68k_color_to_argb(raw, contrast);
-    }
+    for i in 256 { sp_pal[i] = ppu.pal_argb[256 + i]; }
 
     let bg_line, bg_right = cynthia_place(mmu, sy);
     // Priority order: SP pri 1 -> BG1 -> SP pri 2 -> BG0 -> SP pri 3
@@ -408,6 +420,7 @@ fn draw_line(ppu: X68kPPU&, mmu: M68kMMU&, sy: i32) {
     let text_on = (vc2_lo & 0x20) != 0;
     let sp_on = (vc2_lo & 0x40) != 0;
     let grp_on = (vc2_lo & 0x1F) != 0;
+    refresh_palette(ppu, mmu, contrast);
 
     if grp_on {
         render_graphic_line(ppu, mmu, width, sy, contrast);
@@ -431,19 +444,29 @@ fn draw_line(ppu: X68kPPU&, mmu: M68kMMU&, sy: i32) {
     let p_tx = ((pri_reg >> 2) & 3) as i32;
     let p_gr = (pri_reg & 3) as i32;
 
-    let bg_color = x68k_color_to_argb(read_u16_be(mmu.pal[..], 0x200), contrast) | 0xFF000000;
+    let bg_color = ppu.pal_argb[256] | 0xFF000000;
     let dst_row: i64 = (sy as i64) * (width);
 
-    // Paint back-to-front (priority 3 down to 0)
+    // Paint back-to-front (priority 3 down to 0; at one priority GR, then TX, then SP).
+    // The order is the same on the whole line, so it is worked out once here.
+    var order: i32[3] = [0; 3];
+    var n: i64 = 0;
+    var pr: i32 = 3;
+    while pr >= 0 {
+        if p_gr == pr { order[n] = 0; n += 1; }
+        if p_tx == pr { order[n] = 1; n += 1; }
+        if p_sp == pr { order[n] = 2; n += 1; }
+        pr -= 1;
+    }
+    let l0 = order[0] as i64;
+    let l1 = order[1] as i64;
+    let l2 = order[2] as i64;
     for x in width {
+        var layer: u32[3] = [ppu.grp_line[x], ppu.txt_line[x], ppu.sp_line[x]];
         var pix: u32 = bg_color;
-        var pr: i32 = 3;
-        while pr >= 0 {
-            if p_gr == pr && ppu.grp_line[x] != 0 { pix = ppu.grp_line[x]; }
-            if p_tx == pr && ppu.txt_line[x] != 0 { pix = ppu.txt_line[x]; }
-            if p_sp == pr && ppu.sp_line[x] != 0 { pix = ppu.sp_line[x]; }
-            pr -= 1;
-        }
+        if layer[l0] != 0 { pix = layer[l0]; }
+        if layer[l1] != 0 { pix = layer[l1]; }
+        if layer[l2] != 0 { pix = layer[l2]; }
         ppu.fb[dst_row + x] = pix;
     }
 }
