@@ -187,14 +187,16 @@ fn arg_type_error(args: const u8[:], bad: u8[>..]&) -> bool {
         let k = json_kind(value);
         var want: const u8[:] = "";
         if name == "frames" || name == "length" || name == "count" || name == "x" || name == "y" || name == "w" || name == "h"
-            || name == "scale" || name == "grid" || name == "port" || name == "dx" || name == "dy" || name == "id" || name == "bp_id"
+            || name == "scale" || name == "port" || name == "dx" || name == "dy" || name == "id" || name == "bp_id"
             || name == "interval" || name == "left" || name == "right" || name == "max_bytes" {
             if !whole_number(value) { want = "an integer"; }
         } else if name == "until_break" || name == "inline" {
             if k != 'b' { want = "a boolean"; }
         } else if name == "key" || name == "action" || name == "button" || name == "text" || name == "text_match" || name == "path"
-            || name == "type" || name == "command" || name == "snapshot_name" || name == "region" || name == "data" || name == "data_hex" {
+            || name == "type" || name == "command" || name == "name" || name == "snapshot_name" || name == "region" || name == "data" || name == "data_hex" {
             if k != 's' { want = "a string"; }
+        } else if name == "grid" {
+            if k != 'b' && !whole_number(value) { want = "an integer or a boolean"; }
         } else if name == "address" {
             if k != 's' && k != 'i' { want = "an integer or a hex string"; }
         } else if name == "slot" {

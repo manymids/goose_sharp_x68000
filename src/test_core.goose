@@ -425,6 +425,11 @@ fn test_input() {
     check("modifier keys", input::key_code("ctrl") == 0x71 && input::key_code("opt1") == 0x72 && input::key_code("opt2") == 0x73);
     check("editing keys", input::key_code("del") == 0x37 && input::key_code("ins") == 0x5E && input::key_code("undo") == 0x3A);
     check("a bare 'f' is the letter", input::key_code("f") == 0x21);
+    check("symbol keys", input::key_code("minus") == 0x0C && input::key_code("caret") == 0x0D && input::key_code("backslash") == 0x0E
+        && input::key_code("at") == 0x1B && input::key_code("leftbracket") == 0x1C && input::key_code("semicolon") == 0x27
+        && input::key_code("colon") == 0x28 && input::key_code("rightbracket") == 0x29 && input::key_code("comma") == 0x31
+        && input::key_code("period") == 0x32 && input::key_code("slash") == 0x33 && input::key_code("underscore") == 0x34);
+    check("equal is the ^ key", input::key_code("equal") == 0x0D && input::key_code("yen") == 0x0E);
     check("joypad up", input::joy_mask("up") == 0x01);
     check("joypad trg2", input::joy_mask("b") == 0x40);
 }

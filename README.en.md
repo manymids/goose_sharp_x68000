@@ -274,7 +274,8 @@ The server follows chapter 12 of `arcl_common_spec.md` (v0.6); `arcl_status` ret
 - **Replies.** Success: `content` holds image blocks (if any) and one text block with the payload JSON, and `structuredContent` holds the same payload. A tool failure is `isError: true` with `{"error": {"code", "message"}, ...}`; codes are `bad_argument`, `unknown_key`, `layer_disabled`, `limit_exceeded`, `unsupported`, `not_found`, `path_denied`, `busy`, `internal`. Every reply, errors included, carries `machine` (`"x68k"`), `frame`, `state` and `running`.
 - **Protocol errors.** An unknown tool, a tool whose layer is not enabled, and an argument of the wrong type (e.g. `"frames": "3"`) are JSON-RPC `-32602`. A line that is not JSON gets `-32700` with `id: null`, and the server carries on with the next line.
 - **Addresses.** A JSON integer, or a hex string with `0x`, `$` or a trailing `h` (`"0x2000"`, `"$2000"`, `"2000h"`). A bare string such as `"2000"` is `bad_argument` (it used to be read as decimal, or as hex when it had a-f). Output addresses are `"0x"` + lower-case hex. Bytes are `data` (lower-case hex) for both `arcl_read_mem` and `arcl_write_mem` (`data_hex` still works for writing).
-- **Save states.** `slot` is a name (`[A-Za-z0-9_-]`, 1-64 characters) kept as `<slot>.x68s` in the state folder (`--arcl-state-dir DIR`; default `arcl-state` beside the executable). It survives the process; the same name is overwritten. Or give `path` (inside an `--arcl-allow-root` folder) instead. The reply has `slot` and `path`. The old integer slots 0-9 are read as the names `"0"`-`"9"` (and are now files too); with no argument the name is `"0"`.
+- **Save states.** `slot` is a name (`[A-Za-z0-9_-]`, 1-64 characters) kept as `<slot>.x68s` in the state folder (`--arcl-state-dir DIR`; default `arcl-state` beside the executable). It survives the process; the same name is overwritten. Or give `path` (inside an `--arcl-allow-root` folder) instead. The reply has `slot` and `path`. The old integer slots 0-9 are read as the names `"0"`-`"9"` (and are now files too); with no argument the name is `"0"`. Loading holds the keys, joypad and mouse buttons again that were held when the state was saved (`arcl_snapshot` and `arcl_rewind` do the same).
+- **Limits.** `frames` above its limit (`arcl_run` 36000; `tap`, `arcl_type`, `arcl_audio_record` and `x68k_run_ahead` 3600) is `limit_exceeded`; below 1 it is `bad_argument`.
 - **Host files.** The tools that take a `path` (`arcl_screenshot`, `arcl_audio_record`, `arcl_save_state` / `arcl_load_state`, `arcl_mount`, `arcl_host_dir`, `x68k_run_ahead`) can only touch the folders given with `--arcl-allow-root DIR` (repeatable); anything else is `path_denied`. Without the option that is the working directory only. Relative paths start at the first folder, and the `path` in the reply is absolute.
 - **Input.** Key and button names are case-insensitive and replies use lower case (`enter` → `return`, `esc` → `escape`, `del` → `delete`, `ins` → `insert`, `bs` → `backspace`). A `tap` of `arcl_key`, `arcl_joypad` and `arcl_mouse` advances exactly `frames` frames. `arcl_mouse` has `action: tap`; `arcl_type` replies `typed` and `dropped` (characters with no key are skipped).
 - **`arcl_input_macro`.** Steps are `{"tool": "arcl_key", "args": {...}}` (the old `{"op": "key", ...}` still works). All steps are checked first; the reply has `steps_completed`, `frames_used`, `results` (each step's reply) and, on failure, `failed_step` and `error`.
@@ -290,7 +291,7 @@ The picture is an MCP image block (`{"type":"image","mimeType":"image/png","data
 |---|---|
 | `x` `y` `w` `h` | The area to crop. Give all four; leave them out for the whole screen |
 | `scale` | Integer magnification (1 to 16). Nearest neighbour only, so no colors are made up. Up to 480,000 pixels after scaling |
-| `grid` | Draws magenta lines every `grid` dots of the source screen (needs `scale` 2 or more) |
+| `grid` | Draws magenta lines every `grid` dots of the source screen (needs `scale` 2 or more). `true` is 8 dots |
 | `path` | Writes a file: PNG if it ends in `.png`, otherwise BMP |
 | `inline` | Returns the PNG as an image block. Default `true`; `false` returns no picture |
 
@@ -328,8 +329,9 @@ Besides `frames` (default 1), `arcl_run` takes `until_break` (L2) and `text_matc
 | Editing | `home`, `delete` (`del`), `insert` (`ins`), `rollup`, `rolldown`, `undo`, `clr` |
 | Mode | `caps`, `kana`, `romaji`, `code`, `hiragana`, `zenkaku` |
 | Other | `help`, `break`, `copy` |
+| Symbols | `minus`, `caret` (`equal`), `backslash` (`yen`), `at`, `leftbracket`, `rightbracket`, `semicolon`, `colon`, `comma`, `period`, `slash`, `underscore` |
 
-Names are case-insensitive; replies and `arcl_input_state` use the first name of each row. `f12` and `scrolllock` are bound to emulator functions, so they are refused with an error instead of being sent. Symbols can be entered as characters with `arcl_type`, which covers every printable ASCII character.
+Names are case-insensitive; replies and `arcl_input_state` use the first name of each row. `f12` and `scrolllock` are bound to emulator functions, so they are refused with an error instead of being sent. The X68000 has no `=` key: `equal` is the `^` key right of `-`. Characters can be entered with `arcl_type`, which covers every printable ASCII character.
 
 ### `x68k_run_ahead`
 
@@ -372,7 +374,7 @@ In the response, `address` / `opcode` / `text` / `length` describe the first ins
 - Forms the 68000 does not have, and line A / line F words (IOCS / DOS calls), are shown as `DC.W $ff09`. Call names are not decoded.
 - Reading has no side effects: disassembling an I/O register address does not disturb the device. The same holds for `arcl_read_mem`.
 
-Check the exact set of exposed tools and their arguments via `tools/list` on the connection. `arcl_save_state` writes a file (named slot or `path`), so a state can be resumed after the process has exited. Named snapshots (`arcl_snapshot`, up to 32) and rewind (8 entries) are in-memory only.
+Check the exact set of exposed tools and their arguments via `tools/list` on the connection. `arcl_save_state` writes a file (named slot or `path`), so a state can be resumed after the process has exited. Named snapshots (`arcl_snapshot`, up to 32; `action` `save`/`load`/`delete`/`list` and `name`, with the older `create`/`restore`/`snapshot_name` still accepted) and rewind (8 entries) are in-memory only.
 
 A successful restore pauses execution and invalidates stale host input and pending audio playback. The saved MFP queue and joypad values are restored as part of the machine state. `arcl_screenshot` right after a restore redraws the frame from the restored VRAM. States resume at a frame boundary, so a state saved while stopped mid-frame at a breakpoint restarts that frame from its start when restored.
 

@@ -149,6 +149,12 @@ reusable[] var g_blob_pool: u8[>..] = [];
 struct BlobSpan { at: i64 = 0, len: i64 = 0 }
 var g_spans: BlobSpan[CHECKPOINT_SLOTS] = [BlobSpan {}; CHECKPOINT_SLOTS];
 
+// 保存した時点で押していたキー。機械の側 (MFP や本体の RAM) はキーが押されたことしか覚えていないので、
+// 戻したあとに離せるよう、どのキーかをここに持つ。ジョイスティックとマウスは MMU に入っている。
+// X68kCheckpoint に入れないのは、記録の大きさを変えずに前のファイルを読めるようにするため。
+struct HeldKeys { keys: bool[128] = [false; 128] }
+var g_held: HeldKeys[CHECKPOINT_SLOTS] = [HeldKeys {}; CHECKPOINT_SLOTS];
+
 fn blob_of(at: i32) -> u8[:] {
     let span .= g_spans[at];
     return g_blob_pool[span.at..span.at + span.len];
@@ -248,6 +254,7 @@ fn capture(emu: X68kEmulator&, bank: Bank, idx: i32) -> bool {
     slot.layout = layout;
     slot.version = STATE_VERSION;
     slot.saved = true;
+    g_held[at].keys = emu.session.keys;
     return true;
 }
 
@@ -280,6 +287,7 @@ fn restore(emu: X68kEmulator&, bank: Bank, idx: i32) -> bool {
     emu.is_paused = true;
     // ホストのイベントは、確定してから捨てる。復元した MFP やジョイスティックの機械の状態は残す。
     input::discard(emu);
+    emu.session.keys = g_held[at].keys;
     c_audio_discard();
     emu.session.speed_live = false;
     emu.session.speed_have = false;
@@ -318,7 +326,8 @@ fn total(bank: Bank) -> i64 {
 // ファイルは次の 3 つを並べたもの:
 //   1. StateFileHeader 1 件   種別、版、後続 2 つの大きさとチェックサム
 //   2. X68kCheckpoint 1 件    大きさの決まった状態
-//   3. blob                   RAM、SRAM、FD / HDD イメージ、Sylvia と Olivia の状態。ファイルの終わりまで
+//   3. blob                   RAM、SRAM、FD / HDD イメージ、Sylvia と Olivia の状態
+//   4. 押していたキー          1 バイトずつ 128 個 (0 か 1)。ヘッダーの版が STATE_FILE_HELD のときだけ
 // 1 と 2 は to_bytes で書き、from_bytes で読む。from_bytes は長さや enum のタグを確かめてから
 // 値にするので、壊れたファイルから不正な状態は入らない。内容の改変は検出しないため、
 // チェックサムを自前で持つ。値の範囲は record_ok で確かめる。
@@ -328,6 +337,8 @@ fn total(bank: Bank) -> i64 {
 // ---------------------------------------------------------------
 
 let ::STATE_FILE_MAGIC = 0x53383658; // "X68S"
+// 押していたキーの付いたファイルの版。中の記録は STATE_VERSION のまま。付いていない STATE_VERSION のファイルも読む。
+let ::STATE_FILE_HELD = 17;
 
 struct StateFileHeader {
     magic: u32 = 0,
@@ -381,17 +392,21 @@ fn export_image(bank: Bank, idx: i32, out: u8[>..]&) -> bool {
     var record: X68kCheckpoint[>..] = [];
     record.push(g_checkpoints[at]);
 
+    var held: u8[>..] = [];
+    for down in g_held[at].keys { held.push(if down { 1 } else { 0 }); }
+
     var header: StateFileHeader[>..] = [];
     header.push(StateFileHeader {
         magic: STATE_FILE_MAGIC,
-        version: STATE_VERSION,
+        version: STATE_FILE_HELD,
         record_bytes: bytes_of(record).len,
         blob_bytes: blob.len,
-        checksum: checksum(checksum(STATE_HASH_SEED, bytes_of(record)), blob),
+        checksum: checksum(checksum(checksum(STATE_HASH_SEED, bytes_of(record)), blob), held),
     });
     to_bytes(header, out);
     to_bytes(record, out);
     out.append(blob);
+    out.append(held);
     return true;
 }
 
@@ -413,16 +428,20 @@ fn import_image(bank: Bank, idx: i32, data: u8[:]) -> StateFileError {
     var header, header_ok = from_bytes<StateFileHeader[>..]>(data[..end1]);
     if !header_ok || header.len != 1 || header[0].magic != STATE_FILE_MAGIC { return StateFileError.NotAStateFile; }
     g_refused_version = header[0].version;
-    if header[0].version != STATE_VERSION { return StateFileError.WrongVersion; }
+    let has_held = header[0].version == STATE_FILE_HELD;
+    if header[0].version != STATE_VERSION && !has_held { return StateFileError.WrongVersion; }
 
     let end2, ok2 = next_image(data, end1);
     guard ok2 else { return StateFileError.Corrupt; }
     var record, parsed = from_bytes<X68kCheckpoint[>..]>(data[end1..end2]);
     if !parsed || record.len != 1 { return StateFileError.Corrupt; }
     if bytes_of(record).len != header[0].record_bytes { return StateFileError.WrongVersion; }
-    let blob = data[end2..];
-    if blob.len != header[0].blob_bytes { return StateFileError.Corrupt; }
-    if checksum(checksum(STATE_HASH_SEED, bytes_of(record)), blob) != header[0].checksum {
+    let held_bytes: i64 = if has_held { 128 } else { 0 };
+    let blob_bytes = header[0].blob_bytes;
+    if blob_bytes < 0 || blob_bytes != data.len - end2 - held_bytes { return StateFileError.Corrupt; }
+    let blob = data[end2..end2 + blob_bytes];
+    let held = data[end2 + blob_bytes..];
+    if checksum(checksum(checksum(STATE_HASH_SEED, bytes_of(record)), blob), held) != header[0].checksum {
         return StateFileError.Corrupt;
     }
     guard record_ok(record[0], blob) else { return StateFileError.Rejected; }
@@ -432,6 +451,8 @@ fn import_image(bank: Bank, idx: i32, data: u8[:]) -> StateFileError {
     g_checkpoints[at] = record[0];
     g_checkpoints[at].version = STATE_VERSION;
     g_checkpoints[at].saved = true;
+    g_held[at] = HeldKeys {};
+    for i in held.len { g_held[at].keys[i] = held[i] != 0; }
     return StateFileError.None;
 }
 

@@ -274,7 +274,8 @@ stdio対応のMCPクライアントから、次のように起動します。初
 - **応答。** 成功は `content` に画像ブロック（あれば）とペイロードの JSON のテキスト 1 つ、`structuredContent` に同じペイロード。ツールの失敗は `isError: true` と `{"error": {"code", "message"}, ...}`。code は `bad_argument` `unknown_key` `layer_disabled` `limit_exceeded` `unsupported` `not_found` `path_denied` `busy` `internal`。エラーも含めてすべての応答に `machine`（`"x68k"`）`frame` `state` `running` が付きます。
 - **プロトコルの誤り。** 知らないツール、レイヤーを有効にしていないツール、型の違う引数（`"frames": "3"` など）は JSON-RPC の `-32602`。JSON として読めない行には `id: null` の `-32700` を返し、次の行からまた普通に答えます。
 - **番地。** JSON の整数か、`0x` / `$` / 末尾 `h` の付いた 16 進の文字列（`"0x2000"`、`"$2000"`、`"2000h"`）。`"2000"` のような何も付かない文字列は `bad_argument` です（以前は 10 進、a〜f を含めば 16 進と読んでいました）。出力は `"0x"` と小文字の 16 進。バイト列は `arcl_read_mem` も `arcl_write_mem` も `data`（小文字の 16 進。書き込みでは `data_hex` も可）。レジスタの値（`arcl_registers`、`arcl_step`、`arcl_stack`、`x68k_run_ahead` の `results`）も同じ `"0x…"` の小文字 16 進の文字列で、`arcl_write_registers` には番地と同じく整数か 16 進の文字列を渡します。
-- **保存。** `slot` は名前（`[A-Za-z0-9_-]`、1〜64 文字）で、ステートのフォルダ（`--arcl-state-dir DIR`。既定は実行ファイルの隣の `arcl-state`）に `<slot>.x68s` として残り、終了後も使えます。同じ名前は上書きします。`slot` の代わりに `path`（`--arcl-allow-root` のフォルダの中）も渡せます。応答は `slot` と `path`。以前の整数のスロット 0〜9 は名前 `"0"`〜`"9"` として受け（これもファイルになります）、引数が無ければ名前は `"0"` です。
+- **保存。** `slot` は名前（`[A-Za-z0-9_-]`、1〜64 文字）で、ステートのフォルダ（`--arcl-state-dir DIR`。既定は実行ファイルの隣の `arcl-state`）に `<slot>.x68s` として残り、終了後も使えます。同じ名前は上書きします。`slot` の代わりに `path`（`--arcl-allow-root` のフォルダの中）も渡せます。応答は `slot` と `path`。以前の整数のスロット 0〜9 は名前 `"0"`〜`"9"` として受け（これもファイルになります）、引数が無ければ名前は `"0"` です。ロードすると、保存した時点で押していたキー、ジョイパッド、マウスのボタンに戻ります（`arcl_snapshot` と `arcl_rewind` も同じ）。
+- **上限。** `frames` が上限（`arcl_run` 36000、`tap`・`arcl_type`・`arcl_audio_record`・`x68k_run_ahead` 3600）を超えると `limit_exceeded`、1 未満は `bad_argument` です。
 - **ホストのファイル。** `path` を受けるツール（`arcl_screenshot`、`arcl_audio_record`、`arcl_save_state` / `arcl_load_state`、`arcl_mount`、`arcl_host_dir`、`x68k_run_ahead`）が触れるのは `--arcl-allow-root DIR`（繰り返し指定可）のフォルダの中だけで、外は `path_denied` です。指定しなければ作業フォルダだけです。相対パスは最初のフォルダから数え、応答の `path` は絶対パスになります。
 - **入力。** キーとボタンの名前は大文字小文字を区別せず、応答は小文字です（`enter` → `return`、`esc` → `escape`、`del` → `delete`、`ins` → `insert`、`bs` → `backspace`）。`arcl_key`・`arcl_joypad`・`arcl_mouse` の `tap` は `frames` ちょうど進めます。`arcl_mouse` に `action: tap` があり、`arcl_type` は `typed` と `dropped` を返します（キーの無い文字は飛ばします）。
 - **`arcl_input_macro`。** ステップは `{"tool": "arcl_key", "args": {...}}`（以前の `{"op": "key", ...}` も使えます）。先に全ステップを調べてから実行し、応答は `steps_completed`、`frames_used`、`results`（各ステップの応答）、失敗したときは `failed_step` と `error`。
@@ -290,7 +291,7 @@ stdio対応のMCPクライアントから、次のように起動します。初
 |---|---|
 | `x` `y` `w` `h` | 切り出す範囲。4つそろえて指定し、省くと画面全体 |
 | `scale` | 整数倍の拡大（1〜16）。最近傍だけなので色は作りません。拡大後は 480,000 画素まで |
-| `grid` | 元の画面の `grid` ドットごとにマゼンタの線を引く（`scale` 2 以上） |
+| `grid` | 元の画面の `grid` ドットごとにマゼンタの線を引く（`scale` 2 以上）。`true` は 8 ドット |
 | `path` | ファイルに書く。`.png` で終わればPNG、それ以外はBMP |
 | `inline` | PNG を画像ブロックで返す。既定 `true`。`false` なら画像を付けない |
 
@@ -328,8 +329,9 @@ stdio対応のMCPクライアントから、次のように起動します。初
 | 編集 | `home`、`delete`（`del`）、`insert`（`ins`）、`rollup`、`rolldown`、`undo`、`clr` |
 | モード | `caps`、`kana`、`romaji`、`code`、`hiragana`、`zenkaku` |
 | その他 | `help`、`break`、`copy` |
+| 記号 | `minus`、`caret`（`equal`）、`backslash`（`yen`）、`at`、`leftbracket`、`rightbracket`、`semicolon`、`colon`、`comma`、`period`、`slash`、`underscore` |
 
-名前は大文字小文字を区別しません。応答と `arcl_input_state` は各行の最初の名前を使います。`f12` と `scrolllock` はエミュレータ側の機能に割り当てているので、送らずにエラーを返します。記号は `arcl_type` で文字として入力できます（印字可能な ASCII はすべて対応）。
+名前は大文字小文字を区別しません。応答と `arcl_input_state` は各行の最初の名前を使います。`f12` と `scrolllock` はエミュレータ側の機能に割り当てているので、送らずにエラーを返します。X68000 に `=` のキーは無いので、`equal` は `-` の右の `^` のキーです。文字としての入力は `arcl_type` でできます（印字可能な ASCII はすべて対応）。
 
 ### `x68k_run_ahead`
 
@@ -372,7 +374,7 @@ stdio対応のMCPクライアントから、次のように起動します。初
 - 68000 に無い形と、ライン A / ライン F（IOCS / DOS コール）は `DC.W $ff09` のように出します。コール名には変換しません。
 - 読み出しに副作用はありません。I/O レジスタの番地を指定しても機器の状態は変わりません（`arcl_read_mem` も同じです）。
 
-正確な公開ツールと引数は接続先の `tools/list` で確認できます。`arcl_save_state` はファイル（名前付きスロットか `path`）に書くので、終了後も続きから再開できます。名前付き snapshot（`arcl_snapshot`、最大32件）と rewind（8件）はメモリ上だけの保存です。
+正確な公開ツールと引数は接続先の `tools/list` で確認できます。`arcl_save_state` はファイル（名前付きスロットか `path`）に書くので、終了後も続きから再開できます。名前付き snapshot（`arcl_snapshot`、最大32件。`action` は `save` / `load` / `delete` / `list` と `name`。以前の `create` / `restore` / `snapshot_name` も使えます）と rewind（8件）はメモリ上だけの保存です。
 
 成功した復元は一時停止し、古いホスト入力と再生待ち音声を捨てます。保存済みMFPキューとジョイパッド値は機械状態として復元します。復元の直後の `arcl_screenshot` は、戻した VRAM から画面を描き直します。ステートはフレームの境目から続けるので、ブレークポイントでフレームの途中に止まっているときに保存したものは、復元するとそのフレームの頭から進みます。
 

@@ -94,6 +94,19 @@ fn key_code(name: const u8[:]) -> i32 {
     if name == "zenkaku" { return 0x60; }
     if name == "break" { return 0x61; }
     if name == "copy" { return 0x62; }
+    // 記号のキー。X68000 に = のキーは無いので、equal は - の右の ^ のキー。
+    if name == "minus" { return 0x0c; }
+    if name == "caret" || name == "equal" { return 0x0d; }
+    if name == "backslash" || name == "yen" { return 0x0e; }
+    if name == "at" { return 0x1b; }
+    if name == "leftbracket" { return 0x1c; }
+    if name == "semicolon" { return 0x27; }
+    if name == "colon" { return 0x28; }
+    if name == "rightbracket" { return 0x29; }
+    if name == "comma" { return 0x31; }
+    if name == "period" { return 0x32; }
+    if name == "slash" { return 0x33; }
+    if name == "underscore" { return 0x34; }
     return KEY_UNKNOWN;
 }
 

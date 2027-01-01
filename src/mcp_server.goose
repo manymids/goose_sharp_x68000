@@ -289,6 +289,11 @@ fn append_named_key(emu: X68kEmulator&, out: u8[>..]&, name: const u8[:], first:
     first = false;
 }
 
+// 範囲を外れた frames の code。上限を超えたものだけ limit_exceeded (仕様 12.1)。
+fn frames_code(frames: i32) -> const u8[:] {
+    return if frames < 1 { "bad_argument" } else { "limit_exceeded" };
+}
+
 fn run_frames_ok(frames: i32) -> bool {
     return frames >= 1 && frames <= 36000;
 }
@@ -556,7 +561,7 @@ fn control_call(emu: X68kEmulator&, tool_name: const u8[:], args: const u8[:], i
     if tool_name == "arcl_run" {
         let frames = extract_json_int(args, "frames", 1);
         if !run_frames_ok(frames) {
-            write_err(emu, id_buf, "bad_argument", "frames must be between 1 and 36000");
+            write_err(emu, id_buf, frames_code(frames), "frames must be between 1 and 36000");
             return true;
         }
         let until_break = extract_json_bool(args, "until_break", false);
@@ -677,6 +682,8 @@ fn canonical_key(name: const u8[:], out: u8[>..]&) {
     else if low == "ins" { out.append("insert"); }
     else if low == "del" { out.append("delete"); }
     else if low == "lshift" { out.append("shift"); }
+    else if low == "yen" { out.append("backslash"); }
+    else if low == "equal" { out.append("caret"); }
     else { out.append(low); }
 }
 
@@ -720,7 +727,7 @@ fn tool_key(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:]) {
     } else if act_buf == "tap" {
         let frames = extract_json_int(args, "frames", 1);
         if frames < 1 || frames > 3600 {
-            write_err(emu, id_buf, "bad_argument", "frames must be between 1 and 3600");
+            write_err(emu, id_buf, frames_code(frames), "frames must be between 1 and 3600");
             return;
         }
         // frames ちょうど押したまま進め、離す (離すためのフレームは足さない)
@@ -755,7 +762,7 @@ fn tool_type(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:]) {
     }
     let hold = extract_json_int(args, "frames", 2);
     if hold < 1 || hold > 3600 {
-        write_err(emu, id_buf, "bad_argument", "frames must be between 1 and 3600");
+        write_err(emu, id_buf, frames_code(hold), "frames must be between 1 and 3600");
         return;
     }
     var frames_used: i32 = 0;
@@ -792,10 +799,11 @@ fn tool_input_state(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:]) 
     obj.append("{\"keys\":[");
     var first = true;
     // 押しているキーをすべて、arcl_key の名前で (同じキーに名前が 2 つあれば最初のもの)
-    let names: const u8[:][45] = ["space", "return", "tab", "backspace", "escape", "up", "down", "left", "right",
+    let names: const u8[:][56] = ["space", "return", "tab", "backspace", "escape", "up", "down", "left", "right",
         "shift", "ctrl", "opt1", "opt2", "home", "delete", "rollup", "rolldown", "undo", "clr", "help", "kana", "romaji",
         "code", "caps", "insert", "hiragana", "zenkaku", "break", "copy", "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8",
-        "f9", "f10", "xf1", "xf2", "xf3", "xf4", "xf5", "0"];
+        "f9", "f10", "xf1", "xf2", "xf3", "xf4", "xf5",
+        "minus", "caret", "backslash", "at", "leftbracket", "semicolon", "colon", "rightbracket", "comma", "period", "slash", "underscore"];
     var letter: u8[1] = ['a'];
     for i in 26 {
         letter[0] = 'a' + (i as u8);
@@ -805,7 +813,7 @@ fn tool_input_state(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:]) 
         letter[0] = '0' + (i as u8);
         append_named_key(emu, obj, letter[..], first);
     }
-    for name in names[..44] { append_named_key(emu, obj, name, first); }
+    for name in names { append_named_key(emu, obj, name, first); }
     obj.append("],\"joypad\":[");
     var jfirst = true;
     for port in 2 {
@@ -911,7 +919,8 @@ fn tool_mouse(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:]) {
     var err: u8[>..] = [];
     var frames_used: i32 = 0;
     if !mouse_apply(emu, args, obj, err, frames_used) {
-        write_err(emu, id_buf, "bad_argument", err);
+        let over = find(err[..], "frames must be") >= 0 && extract_json_int(args, "frames", 1) > 3600;
+        write_err(emu, id_buf, if over { "limit_exceeded" } else { "bad_argument" }, err);
         return;
     }
     append_machine(obj, emu, 0, false, true);
@@ -947,7 +956,7 @@ fn tool_joypad(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:]) {
         if act_buf == "tap" {
             let frames = extract_json_int(args, "frames", 1);
             if frames < 1 || frames > 3600 {
-                write_err(emu, id_buf, "bad_argument", "frames must be between 1 and 3600");
+                write_err(emu, id_buf, frames_code(frames), "frames must be between 1 and 3600");
                 return;
             }
             frames_used = frames;
@@ -1482,7 +1491,7 @@ fn tool_speed(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:]) {
 fn tool_snapshot(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:]) {
     var act: u8[>..] = [];
     if !extract_json_str(args, "action", act) {
-        write_err(emu, id_buf, "bad_argument", "missing required string field 'action' (create/restore/delete/list)");
+        write_err(emu, id_buf, "bad_argument", "missing required string field 'action' (save/load/delete/list)");
         return;
     }
     if act == "list" {
@@ -1507,11 +1516,13 @@ fn tool_snapshot(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:]) {
         return;
     }
     var name: u8[>..] = [];
-    if !extract_json_str(args, "snapshot_name", name) || name.len == 0 || name.len > 63 {
-        write_err(emu, id_buf, "bad_argument", "missing required string field 'snapshot_name'");
+    // name が正で、slot と snapshot_name は別名。action の create / restore も save / load の別名
+    let have_name = extract_json_str(args, "name", name) || extract_json_str(args, "slot", name) || extract_json_str(args, "snapshot_name", name);
+    if !have_name || name.len == 0 || name.len > 63 {
+        write_err(emu, id_buf, "bad_argument", "missing required string field 'name' (1 to 63 bytes)");
         return;
     }
-    if act == "create" {
+    if act == "save" || act == "create" {
         let idx = session::snapshot_create(emu, name);
         if idx == SNAPSHOT_FULL {
             write_err(emu, id_buf, "limit_exceeded", "snapshot table is full (max 32) - delete one first");
@@ -1524,7 +1535,7 @@ fn tool_snapshot(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:]) {
         var quoted: u8[>..] = [];
         json_append_quoted(quoted, name);
         var obj: u8[>..] = [];
-        format(obj, "{\"action\":\"create\",\"name\":", quoted, ",\"bytes\":", state::bytes(STATE_SNAPSHOT, idx), ",\"total_bytes\":", state::total(STATE_SNAPSHOT));
+        format(obj, "{\"action\":\"", act, "\",\"name\":", quoted, ",\"bytes\":", state::bytes(STATE_SNAPSHOT, idx), ",\"total_bytes\":", state::total(STATE_SNAPSHOT));
         append_machine(obj, emu, 0, false, true);
         obj.append("}");
         write_object(emu, id_buf, obj);
@@ -1535,7 +1546,7 @@ fn tool_snapshot(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:]) {
         write_err(emu, id_buf, "not_found", "no snapshot with that name");
         return;
     }
-    if act == "restore" {
+    if act == "load" || act == "restore" {
         if !session::snapshot_restore(emu, name) {
             write_err(emu, id_buf, "internal", "core failed to restore state (incompatible snapshot?)");
             return;
@@ -1543,7 +1554,7 @@ fn tool_snapshot(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:]) {
         var quoted: u8[>..] = [];
         json_append_quoted(quoted, name);
         var obj: u8[>..] = [];
-        format(obj, "{\"action\":\"restore\",\"name\":", quoted);
+        format(obj, "{\"action\":\"", act, "\",\"name\":", quoted);
         append_machine(obj, emu, 0, false, true);
         obj.append("}");
         write_object(emu, id_buf, obj);
@@ -1560,7 +1571,7 @@ fn tool_snapshot(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:]) {
         write_object(emu, id_buf, obj);
         return;
     }
-    write_err(emu, id_buf, "bad_argument", "action must be create, restore, delete, or list");
+    write_err(emu, id_buf, "bad_argument", "action must be save, load, delete, or list (create and restore are aliases of save and load)");
 }
 
 fn checkpoint_call(emu: X68kEmulator&, tool_name: const u8[:], args: const u8[:], id_buf: const u8[:]) -> bool {
@@ -1616,10 +1627,10 @@ fn tools_list(id_buf: const u8[:]) {
     if (g_mcp_layers & MCP_LAYER_L0) != 0 {
         if !first { resp.append(","); }
         first = false;
-        resp.append("{\"name\":\"arcl_screenshot\",\"description\":\"Common (arcl). The current frame as an MCP image block (PNG; inline, default true; inline false leaves it out), optionally cropped to x/y/w/h, scaled by an integer factor (nearest neighbour), with magenta gridlines every grid source dots (needs scale>=2); path also writes a file inside an --arcl-allow-root folder (PNG if it ends in .png, otherwise BMP). Payload: source_width source_height x y w h scale width height (+path). Works right after arcl_load_state. Does not advance the machine.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"integer\",\"minimum\":0},\"y\":{\"type\":\"integer\",\"minimum\":0},\"w\":{\"type\":\"integer\",\"minimum\":1},\"h\":{\"type\":\"integer\",\"minimum\":1},\"scale\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":16},\"grid\":{\"type\":\"integer\",\"minimum\":0},\"path\":{\"type\":\"string\"},\"inline\":{\"type\":\"boolean\"}}}}");
+        resp.append("{\"name\":\"arcl_screenshot\",\"description\":\"Common (arcl). The current frame as an MCP image block (PNG; inline, default true; inline false leaves it out), optionally cropped to x/y/w/h, scaled by an integer factor (nearest neighbour), with magenta gridlines every grid source dots (true = 8; needs scale>=2); path also writes a file inside an --arcl-allow-root folder (PNG if it ends in .png, otherwise BMP). Payload: source_width source_height x y w h scale width height (+path). Works right after arcl_load_state. Does not advance the machine.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"integer\",\"minimum\":0},\"y\":{\"type\":\"integer\",\"minimum\":0},\"w\":{\"type\":\"integer\",\"minimum\":1},\"h\":{\"type\":\"integer\",\"minimum\":1},\"scale\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":16},\"grid\":{\"type\":[\"integer\",\"boolean\"],\"minimum\":0},\"path\":{\"type\":\"string\"},\"inline\":{\"type\":\"boolean\"}}}}");
         if !first { resp.append(","); }
         first = false;
-        resp.append("{\"name\":\"arcl_key\",\"description\":\"Common (arcl). Press, release or tap one keyboard key. Key names are case-insensitive and replies use lower case: a-z 0-9 return(enter) space escape(esc) backspace(bs) tab shift ctrl up down left right home insert(ins) delete(del) f1-f10, and the X68000 keys kana xf1-xf5 undo help rollup rolldown clr opt1 opt2 romaji code caps hiragana zenkaku break copy. tap holds the key for exactly frames frames (default 1), then releases it; frames_used == frames.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\"},\"action\":{\"type\":\"string\",\"enum\":[\"press\",\"release\",\"tap\"]},\"frames\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":3600}},\"required\":[\"key\",\"action\"]}}");
+        resp.append("{\"name\":\"arcl_key\",\"description\":\"Common (arcl). Press, release or tap one keyboard key. Key names are case-insensitive and replies use lower case: a-z 0-9 return(enter) space escape(esc) backspace(bs) tab shift ctrl up down left right home insert(ins) delete(del) f1-f10 minus caret(equal) backslash(yen) at leftbracket rightbracket semicolon colon comma period slash underscore, and the X68000 keys kana xf1-xf5 undo help rollup rolldown clr opt1 opt2 romaji code caps hiragana zenkaku break copy. tap holds the key for exactly frames frames (default 1), then releases it; frames_used == frames.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"key\":{\"type\":\"string\"},\"action\":{\"type\":\"string\",\"enum\":[\"press\",\"release\",\"tap\"]},\"frames\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":3600}},\"required\":[\"key\",\"action\"]}}");
         if !first { resp.append(","); }
         first = false;
         resp.append("{\"name\":\"arcl_type\",\"description\":\"Common (arcl). Type text (ASCII) key by key, each held frames frames (default 2). Characters with no key are skipped. Reply: typed, dropped (character counts) and frames_used.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"},\"frames\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":3600}},\"required\":[\"text\"]}}");
@@ -1714,7 +1725,7 @@ fn tools_list(id_buf: const u8[:]) {
     if (g_mcp_layers & MCP_LAYER_L4) != 0 {
         if !first { resp.append(","); }
         first = false;
-        resp.append("{\"name\":\"arcl_snapshot\",\"description\":\"Common (arcl). Named in-memory snapshots (action create/restore/delete/list, snapshot_name). They do not survive the process; use arcl_save_state for that.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"create\",\"restore\",\"delete\",\"list\"]},\"snapshot_name\":{\"type\":\"string\"}},\"required\":[\"action\"]}}");
+        resp.append("{\"name\":\"arcl_snapshot\",\"description\":\"Common (arcl). Named in-memory snapshots (action save/load/delete/list; create and restore are aliases of save and load; name, with the aliases slot and snapshot_name). They do not survive the process; use arcl_save_state for that.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"save\",\"load\",\"delete\",\"list\",\"create\",\"restore\"]},\"name\":{\"type\":\"string\"},\"slot\":{\"type\":\"string\"},\"snapshot_name\":{\"type\":\"string\"}},\"required\":[\"action\"]}}");
         if !first { resp.append(","); }
         first = false;
         resp.append("{\"name\":\"arcl_rewind\",\"description\":\"Common (arcl). Frame-interval rewind ring (action enable/disable/status/rewind, interval, steps).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"enable\",\"disable\",\"status\",\"rewind\"]},\"interval\":{\"type\":\"integer\",\"minimum\":10,\"maximum\":36000},\"steps\":{\"type\":\"integer\",\"minimum\":1}},\"required\":[\"action\"]}}");
@@ -1766,7 +1777,8 @@ fn screenshot_into(emu: X68kEmulator&, args: const u8[:], obj: u8[>..]&, err: u8
         err.append("scale must be between 1 and 16");
         return false;
     }
-    var grid = extract_json_int(args, "grid", 0);
+    // grid は元の画面のドット数。true は 8、false は線なし
+    var grid = if extract_json_bool(args, "grid", false) { 8 } else { extract_json_int(args, "grid", 0) };
     if grid > 0 && scale < 2 {
         err.append("grid requires scale >= 2");
         return false;
@@ -1954,7 +1966,7 @@ fn tool_host_dir(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:]) {
 fn audio_record_frames(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:]) {
     let frames = extract_json_int(args, "frames", 0);
     if frames < 1 || frames > 3600 {
-        write_err(emu, id_buf, "bad_argument", "frames must be between 1 and 3600 (60 seconds of capture)");
+        write_err(emu, id_buf, frames_code(frames), "frames must be between 1 and 3600 (60 seconds of capture)");
         return;
     }
     if output::capture_status().active {
@@ -2447,7 +2459,7 @@ fn ahead_job(v: const u8[:], frames: i64, job: AheadJob&, path: u8[>..]&, err: u
 fn tool_run_ahead(emu: X68kEmulator&, args: const u8[:], id_buf: const u8[:]) {
     let frames = extract_json_int(args, "frames", 0);
     if frames < 1 || frames > AHEAD_MAX_FRAMES {
-        write_err(emu, id_buf, "bad_argument", "'frames' must be between 1 and 3600");
+        write_err(emu, id_buf, frames_code(frames), "'frames' must be between 1 and 3600");
         return;
     }
     var objects: const u8[:][>..] = [];
