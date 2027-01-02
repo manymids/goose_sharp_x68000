@@ -100,7 +100,7 @@ fn step60(c: Cpu30&, m: M68kMMU&) -> i32 {
     }
     let op: i32 = fetch16(c, m) as! i32;
     if !bus_fault(m) { c.ir = op; }
-    if g_mmu60 { g_rmw60 = g_rmwtab60[op] as i32; }
+    if g_mmu60 { g_rmw60 = g_rmwtab60[op]; }
     dispatch60(c, m, op);
     if bus_fault(m) { return bus_fault_exception(c, m); }
     // サイクル数は MC68060UM の表から (tools/m30/gen_m60_cycles.py と下の flow60)。Musashi の c.cyc は使わない。

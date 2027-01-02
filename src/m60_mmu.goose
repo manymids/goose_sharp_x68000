@@ -172,7 +172,7 @@ fn atc60_flush_page(logical: u32, sup: bool, global: bool) {
     let tag = atc_tag60(tc, logical, sup);
     for t in 2 {
         for w in 4 {
-            let k = (t * 64 + (s as! i64) * 4 + w) as i64;
+            let k = (t * 64 + (s as! i64) * 4 + w);
             if g_atc60.line[k].tag == tag && (global || (g_atc60.line[k].desc & 0x400) == 0) { g_atc60.line[k].valid = false; }
         }
     }
@@ -366,7 +366,7 @@ fn bitfield60(c: Cpu30&, m: M68kMMU&, kind: i32, w: u32, ea0: u32) {
     let a = if first == 1 { rd8(c, m, ea) } else if first == 2 { rd16(c, m, ea) } else { rd32(c, m, ea) };
     var b: u32 = 0;
     if tail != 0 { b = rd8(c, m, ea + first); }
-    var packed: u64 = ((a as u64) << ((tail * 8) as u64)) | (b as u64);
+    var packed: u64 = ((a as u64) << ((tail * 8))) | (b);
     let shift = (bytes * 8 - bit - width) as u64;
     let mask: u32 = if width == 32 { 0xFFFFFFFF } else { ((1 as! u32) << width) - 1 };
     let field = ((packed >> shift) as! u32) & mask;
@@ -386,7 +386,7 @@ fn bitfield60(c: Cpu30&, m: M68kMMU&, kind: i32, w: u32, ea0: u32) {
         let repl: u32 = if kind == 1 { field ^ mask } else if kind == 2 { 0 } else if kind == 3 { mask } else { c.d[dn] & mask };
         let wm: u64 = (mask as u64) << shift;
         packed = (packed & ~wm) | ((repl as u64) << shift);
-        let hi = (packed >> ((tail * 8) as u64)) as! u32;
+        let hi = (packed >> ((tail * 8))) as! u32;
         if first == 1 { wr8(c, m, ea, hi); } else if first == 2 { wr16(c, m, ea, hi); } else { wr32(c, m, ea, hi); }
         if tail != 0 { wr8(c, m, ea + first, (packed as! u32) & 0xFF); }
     }

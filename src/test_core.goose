@@ -257,7 +257,7 @@ fn test_adpcm_dma_steal() {
     g_mmu.dma_steal40 = 0;
     dmabus::exec_adpcm(g_mmu);
     check_eq("ADPCM DMA: one byte steals 12.1 cycles", g_mmu.dma_steal40 as u32, 484);
-    check_eq("ADPCM DMA: the byte went", c.mtc as u32, 3);
+    check_eq("ADPCM DMA: the byte went", c.mtc, 3);
     let w = g_mmu.wait40;
     mmu::pay_dma_steal(g_mmu);
     check_eq("DMA steal: 2 cycles at most an instruction", (g_mmu.wait40 - w) as u32, 80);

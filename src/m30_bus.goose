@@ -47,10 +47,10 @@ fn ::m30_local_setup(mb: i32) {
 
 inline fn local_off(a: u32) -> u32 { return (a & 0x1FFFFFFF) - M30_LOCAL_BASE; }
 inline fn local_hit(a: u32) -> bool {
-    return g_m30_local_on && (local_off(a) as i64) < g_m30_local_mem.len;
+    return g_m30_local_on && (local_off(a)) < g_m30_local_mem.len;
 }
 inline fn local_in(a: u32, n: u32) -> bool {
-    return g_m30_local_on && (local_off(a) as i64) + (n as i64) <= g_m30_local_mem.len;
+    return g_m30_local_on && (local_off(a) as i64) + (n) <= g_m30_local_mem.len;
 }
 var ::g_rom30: u8[ROM30_BYTES] = [0; ROM30_BYTES];
 
